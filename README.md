@@ -10,11 +10,45 @@
   <a href="https://github.com/7erry/BSONLog/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"></a>
 </p>
 
-BSONLog applies an ordered changelog to MongoDB.
+BSONLog keeps MongoDB schema and data changes in a versioned changelog, then applies that changelog the same way in every environment.
 
-You use it to create collections and indexes, run a server-side `updatePipeline`, change data when you supply an explicit rollback, and record the result in a ledger. `watch` records change-stream events on a replica set. Semantic rules are in [docs/architecture.md](docs/architecture.md).
+A one-off `mongosh` script does not record what already ran, does not fail when the file changes under you, and does not roll back unless you wrote the inverse. BSONLog stores each applied changeset, refuses a checksum mismatch, and runs rollback only when the changelog defines it. It is a migration tool. It is not a log format and it does not replace JSON application logs.
 
-Semantic rules for checksums, locks, and failure handling are in [docs/architecture.md](docs/architecture.md).
+## Quickstart
+
+```yaml
+databaseChangeLog:
+  - changeSet:
+      id: "001-users"
+      author: "platform"
+      changes:
+        - createCollection:
+            collectionName: users
+```
+
+```bash
+npm install && npm run build && npm link
+export MONGODB_URL="mongodb://127.0.0.1:27017"
+bsonlog validate --changelog changelog.yaml
+bsonlog update --changelog changelog.yaml --database app --dry-run
+bsonlog update --changelog changelog.yaml --database app
+```
+
+`validate` only reads the file. `update` writes collections and a ledger in the `app` database. Run it again and the same changeset is skipped.
+
+## Why a changelog, not an ad-hoc script
+
+| | Ad-hoc script | BSONLog |
+| --- | --- | --- |
+| Record of what ran | None, unless you build one | Ledger row per changeset |
+| Second apply | Can repeat the work | Skips changesets that already match |
+| File edited after apply | Silent | Checksum mismatch fails the run |
+| Rollback | Only if you still have the inverse | Runs the rollback block you wrote |
+| Preview | Whatever the script prints | `update --dry-run` writes nothing |
+
+This table is the workflow difference. BSONLog does not publish file-size or write-throughput numbers, and it does not make MongoDB inserts smaller than JSON.
+
+You can also run a server-side `updatePipeline`, record change-stream events with `watch` on a replica set, and call the same actions from `bsonlog mcp`. Rules for checksums, locks, and failures are in [docs/architecture.md](docs/architecture.md).
 
 ## Prerequisites
 
