@@ -1,12 +1,12 @@
 import type { Db } from "mongodb";
 import { BsonlogError, EXIT_VALIDATION, assertNever } from "../errors.js";
-import type { ChangeSet, ExecutionOptions, FaultPoint } from "../model/changeset.js";
+import type { ChangeSet, ExecutionOptions } from "../model/changeset.js";
 import { withDatabase, type ServerInfo } from "../mongo/client.js";
 import { insertLedger, readLedger, saveLedger, type LedgerOutcome } from "../mongo/ledger.js";
 import { parseChangelog } from "../parse/load.js";
 import { buildPlan, type PlanItem } from "../plan/plan.js";
 import { currentActor, readToolVersion } from "../runtime.js";
-import { applyChange, assertExplicitRollback, existenceFor, unknownOutcome } from "./change.js";
+import { applyChange, assertExplicitRollback, existenceFor, unknownOutcome, type NativeCall } from "./change.js";
 import { evaluatePreconditions } from "./preconditions.js";
 import { withMigrationLock } from "./session.js";
 
@@ -60,10 +60,10 @@ export async function runUpdate(options: ExecutionOptions): Promise<UpdateReport
             break;
           }
           remaining -= 1;
-          results.push(await applyPlanItem(db, item, options.changelogPath, options.fault));
+          results.push(await applyPlanItem(db, item, options));
           continue;
         }
-        results.push(await applyPlanItem(db, item, options.changelogPath, options.fault));
+        results.push(await applyPlanItem(db, item, options));
       }
       return { server, results, checks: [] };
     });
@@ -97,12 +97,7 @@ function dryRunResult(item: PlanItem): AppliedOutcome {
   }
 }
 
-async function applyPlanItem(
-  db: Db,
-  item: PlanItem,
-  changelogFile: string,
-  fault: FaultPoint | undefined,
-): Promise<AppliedOutcome> {
+async function applyPlanItem(db: Db, item: PlanItem, options: ExecutionOptions): Promise<AppliedOutcome> {
   switch (item.action) {
     case "applied":
     case "skipped":
@@ -114,8 +109,8 @@ async function applyPlanItem(
       if (decision === "skip") {
         return { id: item.changeSet.id, outcome: "skipped" };
       }
-      const outcome = decision === "mark-ran" ? "executed" : await applyChangeSet(db, item.changeSet, fault);
-      if (fault === "ledger-write") {
+      const outcome = decision === "mark-ran" ? "executed" : await applyChangeSet(db, item.changeSet, options);
+      if (options.fault === "ledger-write") {
         throw unknownOutcome(item.changeSet.id);
       }
       const entry = {
@@ -123,7 +118,7 @@ async function applyPlanItem(
         changeSetId: item.changeSet.id,
         author: item.changeSet.author,
         checksum: item.checksum,
-        changelogFile,
+        changelogFile: options.changelogPath,
         executedAt: new Date(),
         outcome,
         toolVersion: readToolVersion(),
@@ -149,14 +144,15 @@ async function applyPlanItem(
   }
 }
 
-async function applyChangeSet(
-  db: Db,
-  changeSet: ChangeSet,
-  fault: FaultPoint | undefined,
-): Promise<LedgerOutcome> {
+async function applyChangeSet(db: Db, changeSet: ChangeSet, options: ExecutionOptions): Promise<LedgerOutcome> {
   let reconciled = false;
+  const native: NativeCall = {
+    url: options.url,
+    changelogFile: changeSet.file,
+    ...(options.runner !== undefined ? { runner: options.runner } : {}),
+  };
   for (const change of changeSet.changes) {
-    const presence = await applyChange(db, changeSet.id, change, fault);
+    const presence = await applyChange(db, changeSet.id, change, options.fault, native);
     if (presence === "existed") {
       reconciled = true;
     }

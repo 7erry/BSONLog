@@ -64,6 +64,14 @@ function changeForChecksum(change: Change): unknown {
         filter: change.filter,
         many: change.many,
       };
+    case "native":
+      return {
+        type: change.type,
+        executor: change.executor,
+        timeoutMs: change.timeoutMs,
+        path: change.path ?? null,
+        script: change.script ?? null,
+      };
     default:
       return assertNever(change);
   }

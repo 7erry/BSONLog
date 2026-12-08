@@ -8,7 +8,7 @@ BSONLog applies ordered changelogs to MongoDB. It is not Liquibase feature parit
 
 - You run BSONLog on Node.js 22 as an ESM TypeScript program.
 - Every control-plane call uses the official `mongodb` driver.
-- BSONLog does not use `mongosh` in this version. Parsing a changelog does not run JavaScript.
+- A `native` change runs `mongosh` with `shell: false`. The script path is an argument. Parsing does not run the script.
 - BSONLog does not emit SQL and does not model a relational schema.
 
 ## Targets
@@ -70,7 +70,7 @@ Two invocations against the same database share one lock, so they cannot apply c
 
 `rollback` is a non-empty sequence of changes. Rollback commands run that sequence in reverse changeset order. Within a changeset, changes run in the order you wrote them.
 
-BSONLog does not synthesize a drop for a data change or for `createCollection`. A drop runs only when the rollback block, or a forward changeset, contains `dropCollection` or `dropIndex`. Forward `dropCollection`, `dropIndex`, `renameCollection`, `collectionValidator`, `insert`, `update`, and `delete` require a rollback block. `update` and rollback commands refuse the changeset when that block is missing.
+BSONLog does not synthesize a drop for a data change or for `createCollection`. A drop runs only when the rollback block, or a forward changeset, contains `dropCollection` or `dropIndex`. Forward `dropCollection`, `dropIndex`, `renameCollection`, `collectionValidator`, `insert`, `update`, `delete`, and `native` require a rollback block. `update` and rollback commands refuse the changeset when that block is missing.
 
 `runOnChange` reruns a changeset when the checksum differs and then stores the new checksum. `runAlways` reruns it on every update. Other checksum mismatches still fail. `clear-checksums` is the command that rewrites a stored checksum without rerunning the change.
 
@@ -83,10 +83,6 @@ Dry run reads the ledger and lists collections and indexes. It writes nothing. I
 ## Secrets
 
 Logged connection URLs replace userinfo with `***`. Error text passed through the logger removes the raw URL and password. Ledger documents do not store the URL.
-
-## Native scripts
-
-BSONLog does not accept native scripts. Changelog fields do not run a shell command.
 
 ## Trust boundary
 
@@ -131,6 +127,7 @@ Supported in this version:
 - `runAlways` and `runOnChange`
 - `createCollection`, `createIndex`, `dropCollection`, `dropIndex`, `collectionValidator`, `renameCollection`, allowlisted `runCommand`, `insert`, `update`, and `delete`
 - Preconditions with `HALT`, `WARN`, `MARK_RAN`, and `CONTINUE`
+- `native` mongosh changesets with an explicit executor, timeout, and rollback script
 - `validate`, `status`, `update`, `update-count`, `history`, `rollback`, `rollback-count`, `rollback-one`, `mark-ran`, `clear-checksums`, `tag`, `--dry-run`, and `--json` on update and rollback
 - Ledger, tags, lease lock, JSON logs on stderr, and secret redaction
 
@@ -155,10 +152,17 @@ Each change is retried up to 3 times when the driver reports a network or server
 
 `update` and rollback commands accept `--json`. The result is one JSON object on stdout.
 
+## Native scripts
+
+A `native` change requires `executor: mongosh`, `timeoutMs`, and either `path` or `script`. BSONLog writes an inline script to a temporary file and passes that path to `mongosh` as an argument. It does not interpolate changelog fields into a shell command.
+
+BSONLog logs a warning that the script is trusted code. It captures stdout and stderr and redacts connection secrets before logging. A missing `mongosh` binary, a non-zero exit (including authentication failure and a script exception), or a timeout fails the command. The timeout kills the process. Rollback of a native change is another explicit `native` change in the rollback block. BSONLog does not infer one.
+
+Set `BSONLOG_MONGOSH` when the binary is not named `mongosh` on `PATH`.
+
 Deferred:
 
 - `failOnError` as a changeset flag separate from preconditions
-- Native `mongosh` changesets
 - Snapshot, diff, drift, and changelog generation
 - Policy checks, secret-provider plugins, installers, and shell completion
 
@@ -175,7 +179,7 @@ Unsupported:
 
 JSON uses the same object shape as YAML. Error line numbers for JSON and XML come from the normalized YAML form.
 
-XML supports `changeSet`, `include`, `includeAll`, `createCollection`, `createIndex`, `dropCollection`, `dropIndex`, `renameCollection`, and allowlisted `runCommand`. It does not represent insert, update, delete, or validator changes.
+XML supports `changeSet`, `include`, `includeAll`, `createCollection`, `createIndex`, `dropCollection`, `dropIndex`, `renameCollection`, and allowlisted `runCommand`. It does not represent insert, update, delete, validator, or native changes.
 
 A formatted `.js` file must contain `//liquibase formatted mongodb`. Changeset lines use `//changeset author:id`. Statements are one per line: `db.createCollection`, `db.dropCollection`, `db.getCollection(...).createIndex`, `dropIndex`, and `db.runCommand` with a JSON object. `//rollback` prefixes a statement. The parser does not evaluate JavaScript.
 

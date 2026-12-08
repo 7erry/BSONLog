@@ -89,6 +89,14 @@ export interface DeleteChange {
   readonly many: boolean;
 }
 
+export interface NativeChange {
+  readonly type: "native";
+  readonly executor: "mongosh";
+  readonly timeoutMs: number;
+  readonly path?: string;
+  readonly script?: string;
+}
+
 export type Change =
   | CreateCollectionChange
   | CreateIndexChange
@@ -99,7 +107,8 @@ export type Change =
   | RunCommandChange
   | InsertChange
   | UpdateChange
-  | DeleteChange;
+  | DeleteChange
+  | NativeChange;
 
 export type PreconditionAction = "HALT" | "WARN" | "MARK_RAN" | "CONTINUE";
 
@@ -116,6 +125,17 @@ export interface Preconditions {
 }
 
 export type FaultPoint = "before-command" | "after-command" | "ledger-write";
+
+export interface ScriptRunResult {
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly exitCode: number | null;
+  readonly timedOut: boolean;
+}
+
+export interface ScriptRunner {
+  run(request: { readonly scriptPath: string; readonly url: string; readonly timeoutMs: number }): Promise<ScriptRunResult>;
+}
 
 export interface ChangeSet {
   readonly id: string;
@@ -142,4 +162,5 @@ export interface ExecutionOptions {
   readonly labels?: readonly string[];
   readonly count?: number;
   readonly fault?: FaultPoint;
+  readonly runner?: ScriptRunner;
 }

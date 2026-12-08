@@ -7,19 +7,45 @@ import {
   type Document,
 } from "mongodb";
 import { BsonlogError, EXIT_VALIDATION, assertNever } from "../errors.js";
-import type { Change, ChangeSet, CreateIndexChange, FaultPoint, JsonObject, RunCommandChange } from "../model/changeset.js";
+import type {
+  Change,
+  ChangeSet,
+  CreateIndexChange,
+  FaultPoint,
+  JsonObject,
+  RunCommandChange,
+  ScriptRunner,
+} from "../model/changeset.js";
 import { toDriverDocument } from "./document.js";
+import { mongoshRunner, runNativeChange } from "./native.js";
 import { withRetry } from "./retry.js";
+
+export interface NativeCall {
+  readonly url: string;
+  readonly changelogFile: string;
+  readonly runner?: ScriptRunner;
+}
 
 export async function applyChange(
   db: Db,
   changeSetId: string,
   change: Change,
   fault?: FaultPoint,
+  native?: NativeCall,
 ): Promise<"created" | "existed"> {
   try {
     if (fault === "before-command") {
       throw unknownOutcome(changeSetId);
+    }
+    if (change.type === "native") {
+      if (native === undefined) {
+        throw new BsonlogError(`native change in changeset ${changeSetId} has no executor context`, EXIT_VALIDATION);
+      }
+      await runNativeChange(change, native.changelogFile, native.url, native.runner ?? mongoshRunner());
+      if (fault === "after-command") {
+        throw unknownOutcome(changeSetId);
+      }
+      return "created";
     }
     const result = await withRetry(() => applyChangeBody(db, changeSetId, change));
     if (fault === "after-command") {
@@ -89,6 +115,7 @@ export async function existenceFor(
     case "insert":
     case "update":
     case "delete":
+    case "native":
       return { operation: change.type, target: changeSetId, exists: false };
     default:
       return assertNever(change);
@@ -145,6 +172,8 @@ async function applyChangeBody(
       }
       return "created";
     }
+    case "native":
+      throw new BsonlogError(`native change in changeset ${changeSetId} is not a driver command`, EXIT_VALIDATION);
     default:
       return assertNever(change);
   }
@@ -163,6 +192,7 @@ function rollbackRequired(change: Change): boolean {
     case "insert":
     case "update":
     case "delete":
+    case "native":
       return true;
     default:
       return assertNever(change);

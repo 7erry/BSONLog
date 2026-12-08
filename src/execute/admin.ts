@@ -60,7 +60,10 @@ export async function runRollback(options: MaintenanceOptions): Promise<Rollback
           throw new BsonlogError(`changeset ${changeSet.id} has no rollback block`, EXIT_VALIDATION);
         }
         for (const change of changeSet.rollback) {
-          await applyChange(db, changeSet.id, change);
+          await applyChange(db, changeSet.id, change, undefined, {
+            url: options.url,
+            changelogFile: changeSet.file,
+          });
         }
         await deleteLedger(db, changeSet.id);
         results.push({ id: changeSet.id, outcome: "rolled-back" });

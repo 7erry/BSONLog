@@ -330,6 +330,8 @@ function parseChange(node: Node, file: string, counter: LineCounter): Change {
       return parseUpdate(operation.value, file, counter);
     case "delete":
       return parseDelete(operation.value, file, counter);
+    case "native":
+      return parseNative(operation.value, file, counter);
     default:
       throw new BsonlogError(
         `${location(file, counter, operation.keyNode)}: unknown change ${operation.key}`,
@@ -457,6 +459,36 @@ function parseUpdate(node: Node | null, file: string, counter: LineCounter): Cha
   };
 }
 
+function parseNative(node: Node | null, file: string, counter: LineCounter): Change {
+  const fields = fieldMap(node, new Set(["executor", "path", "script", "timeoutMs"]), file, counter);
+  const executor = requiredString(fields.get("executor") ?? null, file, counter, "executor");
+  if (executor !== "mongosh") {
+    throw new BsonlogError(
+      `${location(file, counter, fields.get("executor") ?? null)}: executor must be mongosh`,
+      EXIT_VALIDATION,
+    );
+  }
+  const hasPath = fields.has("path");
+  const hasScript = fields.has("script");
+  if (hasPath === hasScript) {
+    throw new BsonlogError(
+      `${location(file, counter, node)}: native requires path or script`,
+      EXIT_VALIDATION,
+    );
+  }
+  const timeoutNode = fields.get("timeoutMs") ?? null;
+  if (timeoutNode === null || !isScalar(timeoutNode) || typeof timeoutNode.value !== "number" || timeoutNode.value <= 0) {
+    throw new BsonlogError(`${location(file, counter, timeoutNode)}: timeoutMs must be a positive number`, EXIT_VALIDATION);
+  }
+  return {
+    type: "native",
+    executor: "mongosh",
+    timeoutMs: timeoutNode.value,
+    ...(hasPath ? { path: requiredString(fields.get("path") ?? null, file, counter, "path") } : {}),
+    ...(hasScript ? { script: requiredString(fields.get("script") ?? null, file, counter, "script") } : {}),
+  };
+}
+
 function parseDelete(node: Node | null, file: string, counter: LineCounter): Change {
   const fields = fieldMap(node, new Set(["collectionName", "filter", "many"]), file, counter);
   return {
@@ -547,7 +579,16 @@ function knownFields(
     fields.set(entry.key, entry.value);
   }
   for (const key of allowed) {
-    if (key === "options" || key === "arguments" || key === "collectionName" || key === "many" || key === "validationLevel" || key === "validationAction") {
+    if (
+      key === "options" ||
+      key === "arguments" ||
+      key === "collectionName" ||
+      key === "many" ||
+      key === "validationLevel" ||
+      key === "validationAction" ||
+      key === "path" ||
+      key === "script"
+    ) {
       continue;
     }
     if (!fields.has(key)) {

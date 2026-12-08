@@ -130,11 +130,16 @@ bsonlog rollback-one --changelog changelog.yaml --url "mongodb://127.0.0.1:27017
 
 `update-count` applies at most `--count` pending changesets. `mark-ran` writes ledger rows without running changes. `clear-checksums` stores the current file checksum for rows that already exist. It does not reapply changes.
 
+## Native scripts
+
+A `native` change runs a `mongosh` script. Set `executor` to `mongosh`, set `timeoutMs`, and set `path` or `script`. The rollback block must contain the script you want to run on rollback. BSONLog does not invent that script. Parsing does not execute it.
+
+You need `mongosh` on `PATH`. A missing binary, a script error, bad credentials, or a timeout fails the command.
+
 ## Not in this version
 
 This version does not include:
 
-- Native `mongosh` scripts
 - Snapshot, diff, drift, or changelog generation
 - Policy checks and shell completion
 - SQL output
