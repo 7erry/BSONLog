@@ -7,6 +7,7 @@ import {
   type Document,
 } from "mongodb";
 import { BsonlogError, EXIT_VALIDATION, assertNever } from "../errors.js";
+import { log } from "../log.js";
 import type {
   Change,
   ChangeSet,
@@ -68,6 +69,15 @@ export function assertExplicitRollback(changeSets: readonly ChangeSet[]): void {
     if (changeSet.changes.some((change) => rollbackRequired(change)) && (changeSet.rollback === undefined || changeSet.rollback.length === 0)) {
       throw new BsonlogError(`changeset ${changeSet.id} requires an explicit rollback block`, EXIT_VALIDATION);
     }
+    if (changeSet.changes.some((change) => change.type === "updatePipeline")) {
+      const rollback = changeSet.rollback ?? [];
+      if (rollback.some((change) => change.type !== "update" && change.type !== "updatePipeline")) {
+        throw new BsonlogError(
+          `changeset ${changeSet.id} rollback for updatePipeline must be update or updatePipeline`,
+          EXIT_VALIDATION,
+        );
+      }
+    }
   }
 }
 
@@ -109,6 +119,12 @@ export async function existenceFor(
         operation: change.type,
         target: change.collectionName,
         exists: await collectionExists(db, change.collectionName),
+      };
+    case "updatePipeline":
+      return {
+        operation: change.type,
+        target: `${change.collectionName} ${change.pipeline.map((stage) => Object.keys(stage)[0] ?? "").join(",")}`,
+        exists: false,
       };
     case "collectionValidator":
     case "runCommand":
@@ -162,6 +178,20 @@ async function applyChangeBody(
       }
       return "created";
     }
+    case "updatePipeline": {
+      log("info", "updatePipeline is atomic per document, not for the whole collection", {
+        collection: change.collectionName,
+      });
+      const collection = db.collection(change.collectionName);
+      const filter = toDriverDocument(change.filter);
+      const pipeline = change.pipeline.map((stage) => toDriverDocument(stage));
+      if (change.many) {
+        await collection.updateMany(filter, pipeline);
+      } else {
+        await collection.updateOne(filter, pipeline);
+      }
+      return "created";
+    }
     case "delete": {
       const collection = db.collection(change.collectionName);
       const filter = toDriverDocument(change.filter);
@@ -191,6 +221,7 @@ function rollbackRequired(change: Change): boolean {
     case "renameCollection":
     case "insert":
     case "update":
+    case "updatePipeline":
     case "delete":
     case "native":
       return true;

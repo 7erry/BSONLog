@@ -4,6 +4,7 @@ import { Command, CommanderError } from "commander";
 import { BsonlogError, EXIT_USAGE, EXIT_VALIDATION } from "./errors.js";
 import { runClearChecksums, runMarkRan, runRollback, runTag } from "./execute/admin.js";
 import { runUpdate } from "./execute/update.js";
+import { runWatch } from "./execute/watch.js";
 import { log } from "./log.js";
 import { readLedger } from "./mongo/ledger.js";
 import { withDatabase } from "./mongo/client.js";
@@ -267,6 +268,41 @@ async function main(): Promise<void> {
       if (severity === "fail" && violations.length > 0) {
         throw new BsonlogError(violations.map((violation) => violation.message).join("; "), EXIT_VALIDATION);
       }
+    });
+
+  program
+    .command("watch")
+    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
+    .requiredOption("--database <name>", "target database")
+    .option("--collection <name>", "watch one collection; default is the database")
+    .option("--pipeline <file>", "JSON file of aggregation stages passed to watch()")
+    .option("--audit", "append events to bsonlogAudit")
+    .option("--drift", "log index, validator, drop, and rename events that are outside BSONLog")
+    .option("--full-document", "store fullDocument on audit events")
+    .option("--from-now", "ignore the saved resume token once")
+    .action(async (opts: {
+      url?: string;
+      database: string;
+      collection?: string;
+      pipeline?: string;
+      audit?: boolean;
+      drift?: boolean;
+      fullDocument?: boolean;
+      fromNow?: boolean;
+    }) => {
+      log("info", "watch resumes from bsonlogStream unless --from-now is set. Dual-write sync is not in this version.");
+      await withDatabase(resolveMongoUrl(opts.url), opts.database, async ({ db, server }) => {
+        const seen = await runWatch(db, server, {
+          database: opts.database,
+          audit: opts.audit === true,
+          drift: opts.drift === true,
+          fullDocument: opts.fullDocument === true,
+          fromNow: opts.fromNow === true,
+          ...(opts.collection !== undefined ? { collection: opts.collection } : {}),
+          ...(opts.pipeline !== undefined ? { pipelinePath: opts.pipeline } : {}),
+        });
+        process.stdout.write(`watched ${String(seen)}\n`);
+      });
     });
 
   program

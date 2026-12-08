@@ -19,11 +19,12 @@ import {
   type PreconditionAction,
   type PreconditionCheck,
   type Preconditions,
+  UPDATE_PIPELINE_STAGES,
   type RunCommandName,
 } from "../model/changeset.js";
 import type { ParseContext } from "./load.js";
 
-const RESERVED_COLLECTIONS = new Set(["bsonlogChangeLog", "bsonlogLock"]);
+const RESERVED_COLLECTIONS = new Set(["bsonlogChangeLog", "bsonlogLock", "bsonlogStream", "bsonlogAudit"]);
 const CHANGESET_KEYS = new Set([
   "id",
   "author",
@@ -328,6 +329,8 @@ function parseChange(node: Node, file: string, counter: LineCounter): Change {
       return parseInsert(operation.value, file, counter);
     case "update":
       return parseUpdate(operation.value, file, counter);
+    case "updatePipeline":
+      return parseUpdatePipeline(operation.value, file, counter);
     case "delete":
       return parseDelete(operation.value, file, counter);
     case "native":
@@ -456,6 +459,38 @@ function parseUpdate(node: Node | null, file: string, counter: LineCounter): Cha
     filter: asJsonObject(fields.get("filter") ?? null, file, counter, "filter"),
     update: asJsonObject(fields.get("update") ?? null, file, counter, "update"),
     many: fields.has("many") ? requiredBoolean(fields.get("many") ?? null, file, counter, "many") : false,
+  };
+}
+
+function parseUpdatePipeline(node: Node | null, file: string, counter: LineCounter): Change {
+  const fields = fieldMap(node, new Set(["collectionName", "filter", "pipeline", "many"]), file, counter);
+  const pipelineNode = fields.get("pipeline") ?? null;
+  const raw = pipelineNode === null ? null : pipelineNode.toJSON();
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new BsonlogError(`${location(file, counter, pipelineNode)}: pipeline must be a non-empty sequence`, EXIT_VALIDATION);
+  }
+  const allowed = new Set<string>(UPDATE_PIPELINE_STAGES);
+  const pipeline = raw.map((stage) => {
+    const value = expectJson(stage, file, counter, pipelineNode, "pipeline");
+    if (!isJsonObject(value)) {
+      throw new BsonlogError(`${location(file, counter, pipelineNode)}: pipeline stage must be a map`, EXIT_VALIDATION);
+    }
+    const keys = Object.keys(value);
+    const stageName = keys[0];
+    if (keys.length !== 1 || stageName === undefined || !allowed.has(stageName)) {
+      throw new BsonlogError(
+        `${location(file, counter, pipelineNode)}: pipeline stage ${stageName ?? "(empty)"} is not allowed`,
+        EXIT_VALIDATION,
+      );
+    }
+    return value;
+  });
+  return {
+    type: "updatePipeline",
+    collectionName: collectionName(fields.get("collectionName") ?? null, file, counter),
+    filter: asJsonObject(fields.get("filter") ?? null, file, counter, "filter"),
+    pipeline,
+    many: fields.has("many") ? requiredBoolean(fields.get("many") ?? null, file, counter, "many") : true,
   };
 }
 

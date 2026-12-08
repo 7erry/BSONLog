@@ -12,7 +12,7 @@
 
 BSONLog applies an ordered changelog to MongoDB.
 
-You use it to create collections and indexes, change data when you supply an explicit rollback, and record the result in a ledger. Semantic rules are in [docs/architecture.md](docs/architecture.md).
+You use it to create collections and indexes, run a server-side `updatePipeline`, change data when you supply an explicit rollback, and record the result in a ledger. `watch` records change-stream events on a replica set. Semantic rules are in [docs/architecture.md](docs/architecture.md).
 
 Semantic rules for checksums, locks, and failure handling are in [docs/architecture.md](docs/architecture.md).
 

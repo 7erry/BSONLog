@@ -57,6 +57,14 @@ function changeForChecksum(change: Change): unknown {
         update: change.update,
         many: change.many,
       };
+    case "updatePipeline":
+      return {
+        type: change.type,
+        collectionName: change.collectionName,
+        filter: change.filter,
+        pipeline: change.pipeline,
+        many: change.many,
+      };
     case "delete":
       return {
         type: change.type,

@@ -125,14 +125,36 @@ Supported in this version:
 - `include` and `includeAll`, with cycle detection and path checks
 - `${parameter}` substitution, contexts, labels, and `dbms: mongodb`
 - `runAlways` and `runOnChange`
-- `createCollection`, `createIndex`, `dropCollection`, `dropIndex`, `collectionValidator`, `renameCollection`, allowlisted `runCommand`, `insert`, `update`, and `delete`
+- `createCollection`, `createIndex`, `dropCollection`, `dropIndex`, `collectionValidator`, `renameCollection`, allowlisted `runCommand`, `insert`, `update`, `updatePipeline`, and `delete`
 - Preconditions with `HALT`, `WARN`, `MARK_RAN`, and `CONTINUE`
 - `native` mongosh changesets with an explicit executor, timeout, and rollback script
 - `snapshot`, `diff`, `drift`, and `generate-changelog` for collections, validators, and indexes
-- `validate`, `status`, `update`, `update-count`, `history`, `rollback`, `rollback-count`, `rollback-one`, `mark-ran`, `clear-checksums`, `tag`, `--dry-run`, and `--json` on update and rollback
+- `validate`, `status`, `update`, `update-count`, `history`, `rollback`, `rollback-count`, `rollback-one`, `mark-ran`, `clear-checksums`, `tag`, `watch`, `--dry-run`, and `--json` on update and rollback
 - Ledger, tags, lease lock, JSON logs on stderr, and secret redaction
 
 `runCommand` accepts only `ping`, `buildInfo`, `collStats`, `dbStats`, `listCollections`, `listIndexes`, `hello`, and `connectionStatus`.
+
+## Aggregation pipelines
+
+`updatePipeline` sends an aggregation pipeline to `updateOne` or `updateMany`. The default is `many: true`. Allowed stages are `$set`, `$unset`, `$addFields`, `$project`, `$replaceRoot`, and `$replaceWith`. BSONLog rejects `$out`, `$merge`, `$lookup`, and `$unionWith` at parse time. `$merge` and cross-collection materialization are not in this version.
+
+The command is atomic per document. It is not a transaction across the collection. The `update` command logs that limit. A dry run lists the collection and the stage names and does not evaluate the pipeline on the server.
+
+The changeset requires a rollback block. Each rollback change must be `update` or `updatePipeline`. BSONLog does not invent the reverse pipeline.
+
+`collectionValidator` still applies `$jsonSchema` through `collMod`. `validationAction` is `error` or `warn`. A validator blocks or warns on later writes. It does not rewrite documents that are already stored. Use `updatePipeline` for that backfill.
+
+## Change streams
+
+`watch` listens on a database, or on one collection when you pass `--collection`. It requires a replica set or a sharded cluster. A standalone server exits with an error. The command does not assume Atlas.
+
+Resume is the default. BSONLog stores the resume token in `bsonlogStream`. `--from-now` ignores the saved token once. If MongoDB cannot resume, the command exits and tells you to drop that `bsonlogStream` document. It does not skip ahead.
+
+`--audit` appends `clusterTime`, `operationType`, `ns`, and `documentKey` to `bsonlogAudit`. `--full-document` also stores `fullDocument`. `fullDocumentBeforeChange` is stored when the server accepts `whenAvailable`. If the server rejects pre-images, BSONLog logs that and continues without them.
+
+`--drift` logs `drop`, `rename`, `createIndexes`, `dropIndexes`, and `modify` (collMod) when no ledger row was written in the last five seconds. It does not revert the change.
+
+`--pipeline` is a JSON file of aggregation stages passed to `watch()`. BSONLog does not run a shell. Dual-write sync between two collections is not in this version. `watch` records events. It does not transform them into another collection.
 
 ## Preconditions
 

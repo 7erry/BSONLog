@@ -74,11 +74,30 @@ export interface InsertChange {
   readonly documents: readonly JsonObject[];
 }
 
+export const UPDATE_PIPELINE_STAGES = [
+  "$set",
+  "$unset",
+  "$addFields",
+  "$project",
+  "$replaceRoot",
+  "$replaceWith",
+] as const;
+
+export type UpdatePipelineStage = (typeof UPDATE_PIPELINE_STAGES)[number];
+
 export interface UpdateChange {
   readonly type: "update";
   readonly collectionName: string;
   readonly filter: JsonObject;
   readonly update: JsonObject;
+  readonly many: boolean;
+}
+
+export interface UpdatePipelineChange {
+  readonly type: "updatePipeline";
+  readonly collectionName: string;
+  readonly filter: JsonObject;
+  readonly pipeline: readonly JsonObject[];
   readonly many: boolean;
 }
 
@@ -107,6 +126,7 @@ export type Change =
   | RunCommandChange
   | InsertChange
   | UpdateChange
+  | UpdatePipelineChange
   | DeleteChange
   | NativeChange;
 

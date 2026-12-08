@@ -333,6 +333,7 @@ function changeToYaml(change: Change): Record<string, unknown> {
     case "runCommand":
     case "insert":
     case "update":
+    case "updatePipeline":
     case "delete":
     case "native":
       return { unsupported: change.type };

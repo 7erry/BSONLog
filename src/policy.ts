@@ -69,6 +69,7 @@ function needsRollback(change: Change): boolean {
   switch (change.type) {
     case "insert":
     case "update":
+    case "updatePipeline":
     case "delete":
     case "native":
       return true;
@@ -92,6 +93,7 @@ function isDestructive(change: Change): boolean {
     case "renameCollection":
     case "delete":
     case "update":
+    case "updatePipeline":
     case "collectionValidator":
       return true;
     case "createCollection":
@@ -115,6 +117,7 @@ function collectionNameOf(change: Change): string | undefined {
     case "renameCollection":
     case "insert":
     case "update":
+    case "updatePipeline":
     case "delete":
       return change.collectionName;
     case "runCommand":
