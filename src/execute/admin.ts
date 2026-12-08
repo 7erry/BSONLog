@@ -14,6 +14,7 @@ import {
 import { parseChangelog } from "../parse/load.js";
 import { changesetChecksum } from "../checksum.js";
 import { currentActor, readToolVersion } from "../runtime.js";
+import { enforcePolicy } from "../policy.js";
 import { applyChange } from "./change.js";
 import { withMigrationLock } from "./session.js";
 
@@ -25,6 +26,8 @@ export interface MaintenanceOptions {
   readonly count?: number;
   readonly tag?: string;
   readonly changeSetId?: string;
+  readonly allowDestructive?: boolean;
+  readonly policySeverity?: "warn" | "fail";
 }
 
 export interface RollbackResult {
@@ -59,6 +62,18 @@ export async function runRollback(options: MaintenanceOptions): Promise<Rollback
         if (changeSet.rollback === undefined || changeSet.rollback.length === 0) {
           throw new BsonlogError(`changeset ${changeSet.id} has no rollback block`, EXIT_VALIDATION);
         }
+        enforcePolicy(
+          [
+            {
+              ...changeSet,
+              changes: changeSet.rollback,
+            },
+          ],
+          {
+            allowDestructive: options.allowDestructive === true,
+            severity: options.policySeverity ?? "fail",
+          },
+        );
         for (const change of changeSet.rollback) {
           await applyChange(db, changeSet.id, change, undefined, {
             url: options.url,

@@ -158,7 +158,7 @@ test("rollback runs an explicit drop and refuses a missing changeset", { skip: r
     await runUpdate({ changelogPath: file, url, database, dryRun: false });
     const present = await client.db(database).listCollections({ name: "users" }).hasNext();
     assert.equal(present, true);
-    const rolled = await runRollback({ changelogPath: file, url, database, count: 1 });
+    const rolled = await runRollback({ changelogPath: file, url, database, count: 1, allowDestructive: true });
     assert.equal(rolled[0]?.outcome, "rolled-back");
     const after = await client.db(database).listCollections({ name: "users" }).hasNext();
     assert.equal(after, false);
@@ -174,7 +174,7 @@ test("rollback runs an explicit drop and refuses a missing changeset", { skip: r
 `);
     await runUpdate({ changelogPath: file, url, database, dryRun: false });
     await assert.rejects(
-      () => runRollback({ changelogPath: other, url, database, count: 1 }),
+      () => runRollback({ changelogPath: other, url, database, count: 1, allowDestructive: true }),
       (error: unknown) => error instanceof BsonlogError && error.message.includes("unknown changeset"),
     );
     await runTag({ changelogPath: file, url, database, tag: "base" });

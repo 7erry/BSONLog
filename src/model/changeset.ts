@@ -161,6 +161,9 @@ export interface ExecutionOptions {
   readonly contexts?: readonly string[];
   readonly labels?: readonly string[];
   readonly count?: number;
+  readonly allowDestructive?: boolean;
+  readonly naming?: string;
+  readonly policySeverity?: "warn" | "fail";
   readonly fault?: FaultPoint;
   readonly runner?: ScriptRunner;
 }

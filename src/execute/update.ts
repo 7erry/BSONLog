@@ -5,6 +5,7 @@ import { withDatabase, type ServerInfo } from "../mongo/client.js";
 import { insertLedger, readLedger, saveLedger, type LedgerOutcome } from "../mongo/ledger.js";
 import { parseChangelog } from "../parse/load.js";
 import { buildPlan, type PlanItem } from "../plan/plan.js";
+import { enforcePolicy, type PolicyOptions } from "../policy.js";
 import { currentActor, readToolVersion } from "../runtime.js";
 import { applyChange, assertExplicitRollback, existenceFor, unknownOutcome, type NativeCall } from "./change.js";
 import { evaluatePreconditions } from "./preconditions.js";
@@ -38,6 +39,7 @@ export async function runUpdate(options: ExecutionOptions): Promise<UpdateReport
     });
     assertNoChecksumMismatch(plan);
     const runnable = plan.filter((item) => item.action === "pending");
+    enforcePolicy(runnable.map((item) => item.changeSet), policyOptions(options));
     assertExplicitRollback(runnable.map((item) => item.changeSet));
     if (options.dryRun) {
       const checks: ExistenceCheck[] = [];
@@ -158,6 +160,14 @@ async function applyChangeSet(db: Db, changeSet: ChangeSet, options: ExecutionOp
     }
   }
   return reconciled ? "reconciled" : "executed";
+}
+
+function policyOptions(options: ExecutionOptions): PolicyOptions {
+  return {
+    allowDestructive: options.allowDestructive === true,
+    severity: options.policySeverity ?? "fail",
+    ...(options.naming !== undefined ? { naming: new RegExp(options.naming) } : {}),
+  };
 }
 
 function checksumError(item: PlanItem): BsonlogError {

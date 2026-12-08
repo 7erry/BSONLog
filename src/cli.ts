@@ -7,6 +7,8 @@ import { runUpdate } from "./execute/update.js";
 import { log } from "./log.js";
 import { readLedger } from "./mongo/ledger.js";
 import { withDatabase } from "./mongo/client.js";
+import { resolveMongoUrl } from "./mongo/url.js";
+import { evaluatePolicy } from "./policy.js";
 import { parseChangelog } from "./parse/load.js";
 import {
   captureSnapshot,
@@ -27,7 +29,7 @@ interface ValidateOpts {
 
 interface StatusOpts {
   changelog: string;
-  url: string;
+  url?: string;
   database: string;
   json?: boolean;
   parameter?: string[];
@@ -37,9 +39,12 @@ interface StatusOpts {
 
 interface UpdateOpts {
   changelog: string;
-  url: string;
+  url?: string;
   database: string;
   dryRun?: boolean;
+  allowDestructive?: boolean;
+  naming?: string;
+  policySeverity?: string;
   parameter?: string[];
   contexts?: string;
   labels?: string;
@@ -48,20 +53,21 @@ interface UpdateOpts {
 }
 
 interface HistoryOpts {
-  url: string;
+  url?: string;
   database: string;
   json?: boolean;
 }
 
 interface MaintenanceOpts {
   changelog: string;
-  url: string;
+  url?: string;
   database: string;
   parameter?: string[];
   count?: string;
   tag?: string;
   changeset?: string;
   json?: boolean;
+  allowDestructive?: boolean;
 }
 
 async function main(): Promise<void> {
@@ -91,7 +97,7 @@ async function main(): Promise<void> {
   program
     .command("status")
     .requiredOption("--changelog <file>", "changelog file")
-    .requiredOption("--url <uri>", "MongoDB connection string")
+    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
     .requiredOption("--database <name>", "target database")
     .option("--json", "print JSON on stdout")
     .option("--parameter <pair...>", "name=value substitution")
@@ -99,7 +105,7 @@ async function main(): Promise<void> {
     .option("--labels <list>", "comma-separated labels")
     .action(async (opts: StatusOpts) => {
       const changeSets = parseChangelog(opts.changelog, { parameters: parameters(opts.parameter) });
-      await withDatabase(opts.url, opts.database, async ({ db, server }) => {
+      await withDatabase(resolveMongoUrl(opts.url), opts.database, async ({ db, server }) => {
         const plan = buildPlan(changeSets, await readLedger(db), filterOf(opts.contexts, opts.labels));
         const rows = plan.map((item) => ({
           id: item.changeSet.id,
@@ -125,13 +131,16 @@ async function main(): Promise<void> {
   program
     .command("update")
     .requiredOption("--changelog <file>", "changelog file")
-    .requiredOption("--url <uri>", "MongoDB connection string")
+    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
     .requiredOption("--database <name>", "target database")
     .option("--dry-run", "read only; do not lock or write")
     .option("--json", "print JSON on stdout")
     .option("--parameter <pair...>", "name=value substitution")
     .option("--contexts <list>", "comma-separated contexts")
     .option("--labels <list>", "comma-separated labels")
+    .option("--allow-destructive", "allow drop, rename, validator, update, and delete changes")
+    .option("--naming <pattern>", "regular expression for collection names")
+    .option("--policy-severity <level>", "warn or fail", "fail")
     .action(async (opts: UpdateOpts) => {
       await printUpdate(opts, undefined);
     });
@@ -139,7 +148,7 @@ async function main(): Promise<void> {
   program
     .command("update-count")
     .requiredOption("--changelog <file>", "changelog file")
-    .requiredOption("--url <uri>", "MongoDB connection string")
+    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
     .requiredOption("--database <name>", "target database")
     .requiredOption("--count <n>", "maximum pending changesets to apply")
     .option("--json", "print JSON on stdout")
@@ -153,11 +162,12 @@ async function main(): Promise<void> {
   program
     .command("rollback")
     .requiredOption("--changelog <file>", "changelog file")
-    .requiredOption("--url <uri>", "MongoDB connection string")
+    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
     .requiredOption("--database <name>", "target database")
     .requiredOption("--tag <name>", "roll back changesets applied after this tag")
     .option("--json", "print JSON on stdout")
     .option("--parameter <pair...>", "name=value substitution")
+    .option("--allow-destructive", "allow destructive rollback changes")
     .action(async (opts: MaintenanceOpts) => {
       if (opts.tag === undefined) {
         throw new BsonlogError("tag requires a name", EXIT_USAGE);
@@ -168,11 +178,12 @@ async function main(): Promise<void> {
   program
     .command("rollback-count")
     .requiredOption("--changelog <file>", "changelog file")
-    .requiredOption("--url <uri>", "MongoDB connection string")
+    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
     .requiredOption("--database <name>", "target database")
     .requiredOption("--count <n>", "number of changesets to roll back")
     .option("--json", "print JSON on stdout")
     .option("--parameter <pair...>", "name=value substitution")
+    .option("--allow-destructive", "allow destructive rollback changes")
     .action(async (opts: MaintenanceOpts) => {
       await printRollback(opts, { count: positiveInt(opts.count, "count") });
     });
@@ -180,10 +191,11 @@ async function main(): Promise<void> {
   program
     .command("rollback-one")
     .requiredOption("--changelog <file>", "changelog file")
-    .requiredOption("--url <uri>", "MongoDB connection string")
+    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
     .requiredOption("--database <name>", "target database")
     .option("--parameter <pair...>", "name=value substitution")
     .option("--json", "print JSON on stdout")
+    .option("--allow-destructive", "allow destructive rollback changes")
     .action(async (opts: MaintenanceOpts) => {
       await printRollback(opts, { count: 1 });
     });
@@ -191,14 +203,14 @@ async function main(): Promise<void> {
   program
     .command("mark-ran")
     .requiredOption("--changelog <file>", "changelog file")
-    .requiredOption("--url <uri>", "MongoDB connection string")
+    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
     .requiredOption("--database <name>", "target database")
     .option("--changeset <id>", "mark one changeset")
     .option("--parameter <pair...>", "name=value substitution")
     .action(async (opts: MaintenanceOpts) => {
       const ids = await runMarkRan({
         changelogPath: opts.changelog,
-        url: opts.url,
+        url: resolveMongoUrl(opts.url),
         database: opts.database,
         parameters: parameters(opts.parameter),
         ...(opts.changeset !== undefined ? { changeSetId: opts.changeset } : {}),
@@ -211,13 +223,13 @@ async function main(): Promise<void> {
   program
     .command("clear-checksums")
     .requiredOption("--changelog <file>", "changelog file")
-    .requiredOption("--url <uri>", "MongoDB connection string")
+    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
     .requiredOption("--database <name>", "target database")
     .option("--parameter <pair...>", "name=value substitution")
     .action(async (opts: MaintenanceOpts) => {
       const ids = await runClearChecksums({
         changelogPath: opts.changelog,
-        url: opts.url,
+        url: resolveMongoUrl(opts.url),
         database: opts.database,
         parameters: parameters(opts.parameter),
       });
@@ -227,12 +239,43 @@ async function main(): Promise<void> {
     });
 
   program
+    .command("policy")
+    .requiredOption("--changelog <file>", "changelog file")
+    .option("--parameter <pair...>", "name=value substitution")
+    .option("--allow-destructive", "allow destructive changes")
+    .option("--naming <pattern>", "regular expression for collection names")
+    .option("--policy-severity <level>", "warn or fail", "fail")
+    .option("--json", "print JSON on stdout")
+    .action((opts: { changelog: string; parameter?: string[]; allowDestructive?: boolean; naming?: string; policySeverity?: string; json?: boolean }) => {
+      const changeSets = parseChangelog(opts.changelog, { parameters: parameters(opts.parameter) });
+      const severity = severityOf(opts.policySeverity).policySeverity ?? "fail";
+      const violations = evaluatePolicy(changeSets, {
+        allowDestructive: opts.allowDestructive === true,
+        severity,
+        ...(opts.naming !== undefined ? { naming: new RegExp(opts.naming) } : {}),
+      });
+      if (opts.json === true) {
+        process.stdout.write(`${JSON.stringify({ violations })}\n`);
+      } else {
+        for (const violation of violations) {
+          process.stdout.write(`${violation.severity} ${violation.rule} ${violation.message}\n`);
+        }
+        if (violations.length === 0) {
+          process.stdout.write("policy ok\n");
+        }
+      }
+      if (severity === "fail" && violations.length > 0) {
+        throw new BsonlogError(violations.map((violation) => violation.message).join("; "), EXIT_VALIDATION);
+      }
+    });
+
+  program
     .command("snapshot")
-    .requiredOption("--url <uri>", "MongoDB connection string")
+    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
     .requiredOption("--database <name>", "target database")
     .requiredOption("--out <file>", "snapshot output file")
     .action(async (opts: { url: string; database: string; out: string }) => {
-      await withDatabase(opts.url, opts.database, async ({ db }) => {
+      await withDatabase(resolveMongoUrl(opts.url), opts.database, async ({ db }) => {
         writeFileSync(opts.out, serializeSnapshot(await captureSnapshot(db)), "utf8");
       });
       process.stdout.write(`wrote ${opts.out}\n`);
@@ -249,13 +292,13 @@ async function main(): Promise<void> {
 
   program
     .command("drift")
-    .requiredOption("--url <uri>", "MongoDB connection string")
+    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
     .requiredOption("--database <name>", "target database")
     .requiredOption("--snapshot <file>", "snapshot file")
     .option("--json", "print JSON on stdout")
     .action(async (opts: { url: string; database: string; snapshot: string; json?: boolean }) => {
       const target = parseSnapshot(readFileSync(opts.snapshot, "utf8"));
-      await withDatabase(opts.url, opts.database, async ({ db }) => {
+      await withDatabase(resolveMongoUrl(opts.url), opts.database, async ({ db }) => {
         printDiff(diffSnapshots(await captureSnapshot(db), target), opts.json === true);
       });
     });
@@ -283,13 +326,13 @@ async function main(): Promise<void> {
 
   program
     .command("tag")
-    .requiredOption("--url <uri>", "MongoDB connection string")
+    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
     .requiredOption("--database <name>", "target database")
     .requiredOption("--tag <name>", "tag name")
     .action(async (opts: MaintenanceOpts) => {
       const tag = await runTag({
         changelogPath: "",
-        url: opts.url,
+        url: resolveMongoUrl(opts.url),
         database: opts.database,
         ...(opts.tag !== undefined ? { tag: opts.tag } : {}),
       });
@@ -319,9 +362,12 @@ async function main(): Promise<void> {
 async function printUpdate(opts: UpdateOpts, count: number | undefined): Promise<void> {
   const report = await runUpdate({
     changelogPath: opts.changelog,
-    url: opts.url,
+    url: resolveMongoUrl(opts.url),
     database: opts.database,
     dryRun: opts.dryRun === true,
+    allowDestructive: opts.allowDestructive === true,
+    ...(opts.naming !== undefined ? { naming: opts.naming } : {}),
+    ...severityOf(opts.policySeverity),
     parameters: parameters(opts.parameter),
     ...filterOf(opts.contexts, opts.labels),
     ...(count !== undefined ? { count } : {}),
@@ -346,9 +392,10 @@ async function printRollback(
 ): Promise<void> {
   const results = await runRollback({
     changelogPath: opts.changelog,
-    url: opts.url,
+    url: resolveMongoUrl(opts.url),
     database: opts.database,
     parameters: parameters(opts.parameter),
+    allowDestructive: opts.allowDestructive === true,
     ...(target.count !== undefined ? { count: target.count } : {}),
     ...(target.tag !== undefined ? { tag: target.tag } : {}),
   });
@@ -405,6 +452,16 @@ function splitList(value: string): string[] {
     .split(",")
     .map((item) => item.trim())
     .filter((item) => item.length > 0);
+}
+
+function severityOf(value: string | undefined): { policySeverity?: "warn" | "fail" } {
+  if (value === undefined || value === "fail") {
+    return { policySeverity: "fail" };
+  }
+  if (value === "warn") {
+    return { policySeverity: "warn" };
+  }
+  throw new BsonlogError("policy severity must be warn or fail", EXIT_USAGE);
 }
 
 function positiveInt(value: string | undefined, label: string): number {

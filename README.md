@@ -148,8 +148,10 @@ Shell completion is not included.
 
 This version does not include:
 
-- Policy checks and shell completion
+- Shell completion
 - SQL output
+
+Policy checks, `MONGODB_URL`, and the operator notes are in [docs/operations.md](docs/operations.md).
 
 Formatted `.js` changelogs are parsed and not executed. XML does not represent insert, update, delete, or validator changes. Include files must stay under the changelog directory. `includeAll` reads one directory and does not recurse.
 

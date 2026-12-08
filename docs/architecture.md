@@ -164,7 +164,9 @@ Set `BSONLOG_MONGOSH` when the binary is not named `mongosh` on `PATH`.
 Deferred:
 
 - `failOnError` as a changeset flag separate from preconditions
-- Policy checks, secret-provider plugins, installers, and shell completion
+- Secret-provider plugins, installers, and shell completion
+
+`policy` checks the resolved plan before `update` runs. It requires a rollback block on insert, update, delete, and native changes. It refuses destructive changes unless you pass `--allow-destructive`. `--naming` is an optional regular expression. Severity is `warn` or `fail`. `--json` prints the violations. `MONGODB_URL` supplies the connection string when `--url` is omitted. Shell completion is not included. A 300-changeset changelog is covered by a parse-time test. That test does not promise zero downtime.
 
 Unsupported:
 
