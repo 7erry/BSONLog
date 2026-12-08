@@ -1,0 +1,11 @@
+export { changesetChecksum, canonicalJson } from "./checksum.js";
+export { BsonlogError, EXIT_LOCK, EXIT_USAGE, EXIT_VALIDATION } from "./errors.js";
+export { runUpdate, type UpdateReport } from "./execute/update.js";
+export { log } from "./log.js";
+export type { Change, ChangeSet, ExecutionOptions } from "./model/changeset.js";
+export { connectMongo, readServerInfo, withDatabase } from "./mongo/client.js";
+export { readLedger, type LedgerEntry } from "./mongo/ledger.js";
+export { acquireLock, releaseLock } from "./mongo/lock.js";
+export { parseChangelog, parseChangelogText } from "./parse/yaml.js";
+export { buildPlan, type PlanItem } from "./plan/plan.js";
+export { passwordFromUrl, redactText, redactUrl } from "./redact.js";

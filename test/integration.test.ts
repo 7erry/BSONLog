@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { MongoClient } from "mongodb";
+import { BsonlogError } from "../src/errors.js";
+import { runUpdate } from "../src/execute/update.js";
+import { readLedger } from "../src/mongo/ledger.js";
+import { acquireLock, releaseLock } from "../src/mongo/lock.js";
+import { connectMongo } from "../src/mongo/client.js";
+
+const url = process.env["MONGODB_URL"] ?? "mongodb://127.0.0.1:27017";
+const skipReason = `MongoDB is not reachable at ${url}; skipping integration tests`;
+
+const fixture = `databaseChangeLog:
+  - changeSet:
+      id: "001-users"
+      author: "platform"
+      changes:
+        - createCollection:
+            collectionName: users
+        - createIndex:
+            collectionName: users
+            keys: { email: 1 }
+            options: { unique: true, name: "users_email_unique" }
+`;
+
+const reachable = await canReach(url);
+
+test("apply twice does not insert a second ledger row", { skip: reachable ? false : skipReason }, async () => {
+  const database = dbName();
+  const file = writeChangelog(fixture);
+  const client = await connectMongo(url);
+  try {
+    await runUpdate({ changelogPath: file, url, database, dryRun: false });
+    await runUpdate({ changelogPath: file, url, database, dryRun: false });
+    const rows = await readLedger(client.db(database));
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.changeSetId, "001-users");
+    assert.equal(rows[0]?.error, null);
+  } finally {
+    await client.db(database).dropDatabase();
+    await client.close();
+  }
+});
+
+test("checksum mismatch fails and names the changeset", { skip: reachable ? false : skipReason }, async () => {
+  const database = dbName();
+  const file = writeChangelog(fixture);
+  const changed = writeChangelog(fixture.replace("unique: true", "unique: false"));
+  const client = await connectMongo(url);
+  try {
+    await runUpdate({ changelogPath: file, url, database, dryRun: false });
+    await assert.rejects(
+      () => runUpdate({ changelogPath: changed, url, database, dryRun: false }),
+      (error: unknown) =>
+        error instanceof BsonlogError && error.message.includes("checksum mismatch for changeset 001-users"),
+    );
+    const rows = await readLedger(client.db(database));
+    assert.equal(rows.length, 1);
+  } finally {
+    await client.db(database).dropDatabase();
+    await client.close();
+  }
+});
+
+test("a second owner cannot take an unexpired lock", { skip: reachable ? false : skipReason }, async () => {
+  const database = dbName();
+  const client = await connectMongo(url);
+  try {
+    const db = client.db(database);
+    await acquireLock(db, "owner-a", { leaseMs: 60_000, timeoutMs: 1_000 });
+    await assert.rejects(
+      () => acquireLock(db, "owner-b", { leaseMs: 60_000, timeoutMs: 300 }),
+      (error: unknown) => error instanceof BsonlogError && error.exitCode === 2,
+    );
+    const locks = db.collection<{ _id: string; owner: string }>("bsonlogLock");
+    const lock = await locks.findOne({ _id: "bsonlog" });
+    assert.equal(lock?.owner, "owner-a");
+    await releaseLock(db, "owner-b");
+    const stillHeld = await locks.findOne({ _id: "bsonlog" });
+    assert.equal(stillHeld?.owner, "owner-a");
+    await releaseLock(db, "owner-a");
+  } finally {
+    await client.db(database).dropDatabase();
+    await client.close();
+  }
+});
+
+test("dry run writes nothing", { skip: reachable ? false : skipReason }, async () => {
+  const database = dbName();
+  const file = writeChangelog(fixture);
+  const client = await connectMongo(url);
+  try {
+    const report = await runUpdate({ changelogPath: file, url, database, dryRun: true });
+    assert.equal(report.results[0]?.outcome, "dry-run");
+    assert.equal(report.checks.some((check) => check.exists), false);
+    const names = await client.db(database).listCollections().toArray();
+    assert.equal(names.length, 0);
+  } finally {
+    await client.db(database).dropDatabase();
+    await client.close();
+  }
+});
+
+test("logs do not contain the password", { skip: reachable ? false : skipReason }, async () => {
+  const password = "s3cret-bsonlog-pw";
+  const withPassword = url.replace("://", `://bsonlog:${password}@`);
+  const database = dbName();
+  const file = writeChangelog(fixture);
+  const chunks: string[] = [];
+  const original = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    chunks.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    try {
+      await runUpdate({ changelogPath: file, url: withPassword, database, dryRun: true });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      chunks.push(message);
+    }
+    const output = chunks.join("\n");
+    assert.equal(output.includes(password), false);
+    assert.match(output, /\*\*\*/);
+  } finally {
+    process.stderr.write = original as typeof process.stderr.write;
+    const client = await connectMongo(url);
+    try {
+      await client.db(database).dropDatabase();
+    } finally {
+      await client.close();
+    }
+  }
+});
+
+function dbName(): string {
+  return `bsonlog_it_${randomUUID().replaceAll("-", "")}`;
+}
+
+function writeChangelog(text: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "bsonlog-"));
+  const file = join(dir, "changelog.yaml");
+  writeFileSync(file, text, "utf8");
+  return file;
+}
+
+async function canReach(target: string): Promise<boolean> {
+  const client = new MongoClient(target, { serverSelectionTimeoutMS: 2_000 });
+  try {
+    await client.connect();
+    await client.db("admin").command({ ping: 1 });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await client.close();
+  }
+}
