@@ -19,6 +19,7 @@ import {
   serializeSnapshot,
 } from "./snapshot/snapshot.js";
 import { buildPlan } from "./plan/plan.js";
+import { startMcp } from "./mcp.js";
 import { redactText } from "./redact.js";
 
 interface ValidateOpts {
@@ -358,6 +359,22 @@ async function main(): Promise<void> {
       if (report.unsupported.length > 0) {
         throw new BsonlogError("generated changelog omits unsupported objects", EXIT_VALIDATION);
       }
+    });
+
+  program
+    .command("mcp")
+    .description("Serve BSONLog tools over MCP. Logs stay on stderr.")
+    .option("--http", "serve Streamable HTTP at /mcp on 127.0.0.1")
+    .option("--port <n>", "port for --http")
+    .action(async (opts: { http?: boolean; port?: string }) => {
+      if (opts.http !== true) {
+        if (opts.port !== undefined) {
+          throw new BsonlogError("--port requires --http", EXIT_USAGE);
+        }
+        await startMcp({ http: false });
+        return;
+      }
+      await startMcp({ http: true, port: positiveInt(opts.port, "port") });
     });
 
   program

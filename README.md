@@ -155,6 +155,46 @@ Policy checks, `MONGODB_URL`, and the operator notes are in [docs/operations.md]
 
 Formatted `.js` changelogs are parsed and not executed. XML does not represent insert, update, delete, or validator changes. Include files must stay under the changelog directory. `includeAll` reads one directory and does not recurse.
 
+## Use with agents
+
+Install the skill from this repository:
+
+```bash
+npx skills add 7erry/BSONLog
+```
+
+Or copy `skills/bsonlog` to `.claude/skills/bsonlog` or `~/.claude/skills/bsonlog`.
+
+The skill runs the CLI: `status`, `drift` when a snapshot exists, `validate`, `update --dry-run`, then `update` only after you confirm. The CLI command that writes is `update`. `apply` is the MCP tool name (`bsonlog_apply`), not a CLI command.
+
+### Claude Code
+
+```bash
+claude mcp add bsonlog -e MONGODB_URL="mongodb://localhost:27017" -- bsonlog mcp
+```
+
+### Claude Desktop and Cursor
+
+```json
+{
+  "mcpServers": {
+    "bsonlog": {
+      "command": "bsonlog",
+      "args": ["mcp"],
+      "env": {
+        "MONGODB_URL": "mongodb://localhost:27017"
+      }
+    }
+  }
+}
+```
+
+### HTTP
+
+`bsonlog mcp --http --port 8787` listens on `127.0.0.1` at `/mcp`. If `BSONLOG_MCP_TOKEN` is set, requests need `Authorization: Bearer <token>`. BSONLog does not host a public URL. Point Grok `server_url` at an HTTPS endpoint you run, for example `https://<host>/mcp`, and send that bearer token.
+
+MCP tools: `bsonlog_validate`, `bsonlog_status`, `bsonlog_drift` (snapshot diff), `bsonlog_plan` (dry-run), `bsonlog_apply`, and `bsonlog_rollback`. `validate` does not need MongoDB. The others use `MONGODB_URL` or a `url` argument.
+
 ## Baseline
 
 ```bash
