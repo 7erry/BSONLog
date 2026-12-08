@@ -4,7 +4,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { changesetChecksum } from "../src/checksum.js";
 import { BsonlogError } from "../src/errors.js";
-import { parseChangelog, parseChangelogText } from "../src/parse/yaml.js";
+import { parseChangelog } from "../src/parse/load.js";
+import { parseChangelogText } from "../src/parse/yaml.js";
 import { redactText, redactUrl } from "../src/redact.js";
 
 const fixture = join(dirname(fileURLToPath(import.meta.url)), "../../test/fixture/changelog.yaml");
@@ -27,7 +28,8 @@ test("checksum ignores comment and changes when changes change", () => {
       author: "platform"
       comment: "ignored"
       rollback:
-        note: "not executed"
+        - dropCollection:
+            collectionName: users
       changes:
         - createCollection:
             collectionName: users

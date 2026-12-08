@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { Command, CommanderError } from "commander";
 import { BsonlogError, EXIT_USAGE, EXIT_VALIDATION } from "./errors.js";
-import { log } from "./log.js";
+import { runClearChecksums, runMarkRan, runRollback, runTag } from "./execute/admin.js";
 import { runUpdate } from "./execute/update.js";
+import { log } from "./log.js";
 import { readLedger } from "./mongo/ledger.js";
 import { withDatabase } from "./mongo/client.js";
-import { parseChangelog } from "./parse/yaml.js";
+import { parseChangelog } from "./parse/load.js";
 import { buildPlan } from "./plan/plan.js";
 import { redactText } from "./redact.js";
 
@@ -13,6 +14,7 @@ interface ValidateOpts {
   changelog: string;
   url?: string;
   database?: string;
+  parameter?: string[];
 }
 
 interface StatusOpts {
@@ -20,6 +22,9 @@ interface StatusOpts {
   url: string;
   database: string;
   json?: boolean;
+  parameter?: string[];
+  contexts?: string;
+  labels?: string;
 }
 
 interface UpdateOpts {
@@ -27,6 +32,10 @@ interface UpdateOpts {
   url: string;
   database: string;
   dryRun?: boolean;
+  parameter?: string[];
+  contexts?: string;
+  labels?: string;
+  count?: string;
 }
 
 interface HistoryOpts {
@@ -35,11 +44,21 @@ interface HistoryOpts {
   json?: boolean;
 }
 
+interface MaintenanceOpts {
+  changelog: string;
+  url: string;
+  database: string;
+  parameter?: string[];
+  count?: string;
+  tag?: string;
+  changeset?: string;
+}
+
 async function main(): Promise<void> {
   const program = new Command();
   program
     .name("bsonlog")
-    .description("Apply YAML changelogs to MongoDB")
+    .description("Apply changelogs to MongoDB")
     .exitOverride()
     .configureOutput({
       writeErr: () => undefined,
@@ -53,8 +72,9 @@ async function main(): Promise<void> {
     .requiredOption("--changelog <file>", "changelog file")
     .option("--url <uri>", "accepted and unused")
     .option("--database <name>", "accepted and unused")
+    .option("--parameter <pair...>", "name=value substitution")
     .action(async (opts: ValidateOpts) => {
-      const changeSets = parseChangelog(opts.changelog);
+      const changeSets = parseChangelog(opts.changelog, { parameters: parameters(opts.parameter) });
       process.stdout.write(`valid ${String(changeSets.length)} changesets\n`);
     });
 
@@ -64,10 +84,13 @@ async function main(): Promise<void> {
     .requiredOption("--url <uri>", "MongoDB connection string")
     .requiredOption("--database <name>", "target database")
     .option("--json", "print JSON on stdout")
+    .option("--parameter <pair...>", "name=value substitution")
+    .option("--contexts <list>", "comma-separated contexts")
+    .option("--labels <list>", "comma-separated labels")
     .action(async (opts: StatusOpts) => {
-      const changeSets = parseChangelog(opts.changelog);
+      const changeSets = parseChangelog(opts.changelog, { parameters: parameters(opts.parameter) });
       await withDatabase(opts.url, opts.database, async ({ db, server }) => {
-        const plan = buildPlan(changeSets, await readLedger(db));
+        const plan = buildPlan(changeSets, await readLedger(db), filterOf(opts.contexts, opts.labels));
         const rows = plan.map((item) => ({
           id: item.changeSet.id,
           author: item.changeSet.author,
@@ -95,53 +118,112 @@ async function main(): Promise<void> {
     .requiredOption("--url <uri>", "MongoDB connection string")
     .requiredOption("--database <name>", "target database")
     .option("--dry-run", "read only; do not lock or write")
+    .option("--parameter <pair...>", "name=value substitution")
+    .option("--contexts <list>", "comma-separated contexts")
+    .option("--labels <list>", "comma-separated labels")
     .action(async (opts: UpdateOpts) => {
-      const report = await runUpdate({
+      await printUpdate(opts, undefined);
+    });
+
+  program
+    .command("update-count")
+    .requiredOption("--changelog <file>", "changelog file")
+    .requiredOption("--url <uri>", "MongoDB connection string")
+    .requiredOption("--database <name>", "target database")
+    .requiredOption("--count <n>", "maximum pending changesets to apply")
+    .option("--parameter <pair...>", "name=value substitution")
+    .option("--contexts <list>", "comma-separated contexts")
+    .option("--labels <list>", "comma-separated labels")
+    .action(async (opts: UpdateOpts) => {
+      await printUpdate(opts, positiveInt(opts.count, "count"));
+    });
+
+  program
+    .command("rollback")
+    .requiredOption("--changelog <file>", "changelog file")
+    .requiredOption("--url <uri>", "MongoDB connection string")
+    .requiredOption("--database <name>", "target database")
+    .requiredOption("--tag <name>", "roll back changesets applied after this tag")
+    .option("--parameter <pair...>", "name=value substitution")
+    .action(async (opts: MaintenanceOpts) => {
+      if (opts.tag === undefined) {
+        throw new BsonlogError("tag requires a name", EXIT_USAGE);
+      }
+      await printRollback(opts, { tag: opts.tag });
+    });
+
+  program
+    .command("rollback-count")
+    .requiredOption("--changelog <file>", "changelog file")
+    .requiredOption("--url <uri>", "MongoDB connection string")
+    .requiredOption("--database <name>", "target database")
+    .requiredOption("--count <n>", "number of changesets to roll back")
+    .option("--parameter <pair...>", "name=value substitution")
+    .action(async (opts: MaintenanceOpts) => {
+      await printRollback(opts, { count: positiveInt(opts.count, "count") });
+    });
+
+  program
+    .command("rollback-one")
+    .requiredOption("--changelog <file>", "changelog file")
+    .requiredOption("--url <uri>", "MongoDB connection string")
+    .requiredOption("--database <name>", "target database")
+    .option("--parameter <pair...>", "name=value substitution")
+    .action(async (opts: MaintenanceOpts) => {
+      await printRollback(opts, { count: 1 });
+    });
+
+  program
+    .command("mark-ran")
+    .requiredOption("--changelog <file>", "changelog file")
+    .requiredOption("--url <uri>", "MongoDB connection string")
+    .requiredOption("--database <name>", "target database")
+    .option("--changeset <id>", "mark one changeset")
+    .option("--parameter <pair...>", "name=value substitution")
+    .action(async (opts: MaintenanceOpts) => {
+      const ids = await runMarkRan({
         changelogPath: opts.changelog,
         url: opts.url,
         database: opts.database,
-        dryRun: opts.dryRun === true,
+        parameters: parameters(opts.parameter),
+        ...(opts.changeset !== undefined ? { changeSetId: opts.changeset } : {}),
       });
-      for (const check of report.checks) {
-        process.stdout.write(
-          `dry-run ${check.id} ${check.operation} ${check.target} exists=${String(check.exists)}\n`,
-        );
-      }
-      for (const result of report.results) {
-        process.stdout.write(`${result.outcome} ${result.id}\n`);
+      for (const id of ids) {
+        process.stdout.write(`marked ${id}\n`);
       }
     });
 
   program
-    .command("history")
+    .command("clear-checksums")
+    .requiredOption("--changelog <file>", "changelog file")
     .requiredOption("--url <uri>", "MongoDB connection string")
     .requiredOption("--database <name>", "target database")
-    .option("--json", "print JSON on stdout")
-    .action(async (opts: HistoryOpts) => {
-      await withDatabase(opts.url, opts.database, async ({ db }) => {
-        const rows = await readLedger(db);
-        if (opts.json === true) {
-          const printable = rows.map((row) => ({
-            schemaVersion: row.schemaVersion,
-            changeSetId: row.changeSetId,
-            author: row.author,
-            checksum: row.checksum,
-            changelogFile: row.changelogFile,
-            executedAt: row.executedAt.toISOString(),
-            outcome: row.outcome,
-            toolVersion: row.toolVersion,
-            actor: row.actor,
-            error: row.error,
-          }));
-          process.stdout.write(`${JSON.stringify(printable)}\n`);
-          return;
-        }
-        for (const row of rows) {
-          process.stdout.write(
-            `${row.changeSetId} ${row.author} ${row.outcome} ${row.executedAt.toISOString()}\n`,
-          );
-        }
+    .option("--parameter <pair...>", "name=value substitution")
+    .action(async (opts: MaintenanceOpts) => {
+      const ids = await runClearChecksums({
+        changelogPath: opts.changelog,
+        url: opts.url,
+        database: opts.database,
+        parameters: parameters(opts.parameter),
       });
+      for (const id of ids) {
+        process.stdout.write(`cleared ${id}\n`);
+      }
+    });
+
+  program
+    .command("tag")
+    .requiredOption("--url <uri>", "MongoDB connection string")
+    .requiredOption("--database <name>", "target database")
+    .requiredOption("--tag <name>", "tag name")
+    .action(async (opts: MaintenanceOpts) => {
+      const tag = await runTag({
+        changelogPath: "",
+        url: opts.url,
+        database: opts.database,
+        ...(opts.tag !== undefined ? { tag: opts.tag } : {}),
+      });
+      process.stdout.write(`tagged ${tag}\n`);
     });
 
   try {
@@ -162,6 +244,83 @@ async function main(): Promise<void> {
     log("error", message);
     process.exit(EXIT_VALIDATION);
   }
+}
+
+async function printUpdate(opts: UpdateOpts, count: number | undefined): Promise<void> {
+  const report = await runUpdate({
+    changelogPath: opts.changelog,
+    url: opts.url,
+    database: opts.database,
+    dryRun: opts.dryRun === true,
+    parameters: parameters(opts.parameter),
+    ...filterOf(opts.contexts, opts.labels),
+    ...(count !== undefined ? { count } : {}),
+  });
+  for (const check of report.checks) {
+    process.stdout.write(
+      `dry-run ${check.id} ${check.operation} ${check.target} exists=${String(check.exists)}\n`,
+    );
+  }
+  for (const result of report.results) {
+    process.stdout.write(`${result.outcome} ${result.id}\n`);
+  }
+}
+
+async function printRollback(
+  opts: MaintenanceOpts,
+  target: { count?: number; tag?: string },
+): Promise<void> {
+  const results = await runRollback({
+    changelogPath: opts.changelog,
+    url: opts.url,
+    database: opts.database,
+    parameters: parameters(opts.parameter),
+    ...(target.count !== undefined ? { count: target.count } : {}),
+    ...(target.tag !== undefined ? { tag: target.tag } : {}),
+  });
+  for (const result of results) {
+    process.stdout.write(`${result.outcome} ${result.id}\n`);
+  }
+}
+
+function parameters(pairs: string[] | undefined): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const pair of pairs ?? []) {
+    const index = pair.indexOf("=");
+    if (index <= 0) {
+      throw new BsonlogError(`parameter must be name=value: ${pair}`, EXIT_USAGE);
+    }
+    const name = pair.slice(0, index);
+    if (Object.prototype.hasOwnProperty.call(values, name)) {
+      throw new BsonlogError(`duplicate parameter ${name}`, EXIT_USAGE);
+    }
+    values[name] = pair.slice(index + 1);
+  }
+  return values;
+}
+
+function filterOf(contexts: string | undefined, labels: string | undefined): {
+  contexts?: string[];
+  labels?: string[];
+} {
+  return {
+    ...(contexts !== undefined ? { contexts: splitList(contexts) } : {}),
+    ...(labels !== undefined ? { labels: splitList(labels) } : {}),
+  };
+}
+
+function splitList(value: string): string[] {
+  return value
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
+function positiveInt(value: string | undefined, label: string): number {
+  if (value === undefined || !/^[1-9][0-9]*$/.test(value)) {
+    throw new BsonlogError(`${label} must be a positive integer`, EXIT_USAGE);
+  }
+  return Number(value);
 }
 
 void main();

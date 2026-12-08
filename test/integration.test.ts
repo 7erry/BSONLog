@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { MongoClient } from "mongodb";
 import { BsonlogError } from "../src/errors.js";
+import { runRollback, runTag } from "../src/execute/admin.js";
 import { runUpdate } from "../src/execute/update.js";
 import { readLedger } from "../src/mongo/ledger.js";
 import { acquireLock, releaseLock } from "../src/mongo/lock.js";
@@ -134,6 +135,76 @@ test("logs do not contain the password", { skip: reachable ? false : skipReason 
     } finally {
       await client.close();
     }
+  }
+});
+
+test("rollback runs an explicit drop and refuses a missing changeset", { skip: reachable ? false : skipReason }, async () => {
+  const database = dbName();
+  const file = writeChangelog(`databaseChangeLog:
+  - changeSet:
+      id: "001-users"
+      author: "platform"
+      rollback:
+        - dropCollection:
+            collectionName: users
+      changes:
+        - createCollection:
+            collectionName: users
+`);
+  const client = await connectMongo(url);
+  try {
+    await runUpdate({ changelogPath: file, url, database, dryRun: false });
+    const present = await client.db(database).listCollections({ name: "users" }).hasNext();
+    assert.equal(present, true);
+    const rolled = await runRollback({ changelogPath: file, url, database, count: 1 });
+    assert.equal(rolled[0]?.outcome, "rolled-back");
+    const after = await client.db(database).listCollections({ name: "users" }).hasNext();
+    assert.equal(after, false);
+    const rows = await readLedger(client.db(database));
+    assert.equal(rows.length, 0);
+    const other = writeChangelog(`databaseChangeLog:
+  - changeSet:
+      id: "other"
+      author: "platform"
+      changes:
+        - createCollection:
+            collectionName: groups
+`);
+    await runUpdate({ changelogPath: file, url, database, dryRun: false });
+    await assert.rejects(
+      () => runRollback({ changelogPath: other, url, database, count: 1 }),
+      (error: unknown) => error instanceof BsonlogError && error.message.includes("unknown changeset"),
+    );
+    await runTag({ changelogPath: file, url, database, tag: "base" });
+  } finally {
+    await client.db(database).dropDatabase();
+    await client.close();
+  }
+});
+
+test("insert without rollback does not write", { skip: reachable ? false : skipReason }, async () => {
+  const database = dbName();
+  const file = writeChangelog(`databaseChangeLog:
+  - changeSet:
+      id: seed
+      author: platform
+      changes:
+        - insert:
+            collectionName: users
+            documents:
+              - { _id: 1, name: ada }
+`);
+  const client = await connectMongo(url);
+  try {
+    await assert.rejects(
+      () => runUpdate({ changelogPath: file, url, database, dryRun: false }),
+      (error: unknown) => error instanceof BsonlogError && error.message.includes("explicit rollback"),
+    );
+    const names = await client.db(database).listCollections().toArray();
+    assert.equal(names.some((collection) => collection.name === "users"), false);
+  } finally {
+    await client.db(database).dropDatabase();
+    await client.close();
   }
 });
 

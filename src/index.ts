@@ -6,6 +6,7 @@ export type { Change, ChangeSet, ExecutionOptions } from "./model/changeset.js";
 export { connectMongo, readServerInfo, withDatabase } from "./mongo/client.js";
 export { readLedger, type LedgerEntry } from "./mongo/ledger.js";
 export { acquireLock, releaseLock } from "./mongo/lock.js";
-export { parseChangelog, parseChangelogText } from "./parse/yaml.js";
+export { parseChangelog } from "./parse/load.js";
+export { parseChangelogText } from "./parse/yaml.js";
 export { buildPlan, type PlanItem } from "./plan/plan.js";
 export { passwordFromUrl, redactText, redactUrl } from "./redact.js";

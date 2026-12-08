@@ -1,10 +1,18 @@
-# BSONLog
+<p align="center">
+  <img src="docs/logo.png" width="512" alt="BSONLog — MongoDB change management">
+</p>
 
-BSONLog applies an ordered YAML changelog to MongoDB.
+<p align="center">
+  <a href="https://github.com/7erry/BSONLog/releases/latest"><img src="https://img.shields.io/github/v/release/7erry/BSONLog?color=orange&amp;label=Latest%20Release" alt="Latest Release"></a>
+  <a href="https://github.com/7erry/BSONLog/actions/workflows/ci.yml"><img src="https://github.com/7erry/BSONLog/actions/workflows/ci.yml/badge.svg" alt="CI Status"></a>
+  <a href="https://github.com/7erry/BSONLog/blob/main/docs/architecture.md#safety-semantics"><img src="https://img.shields.io/badge/verus-does%20not%20apply-lightgrey" alt="verus" title="Verus does not apply. BSONLog is TypeScript."></a>
+  <a href="https://github.com/7erry/BSONLog/blob/main/docs/architecture.md#safety-invariants"><img src="https://img.shields.io/badge/invariants-documented-blue" alt="invariants" title="Checksum, lock, no implicit transaction, and no invented rollback."></a>
+  <a href="https://github.com/7erry/BSONLog/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"></a>
+</p>
 
-<img src="docs/logo.png" alt="Bsonlog — MongoDB change management" width="512">
+BSONLog applies an ordered changelog to MongoDB.
 
-You use it to create collections and indexes from a file you review. This version stores a ledger and a lease lock in the target database.
+You use it to create collections and indexes, change data when you supply an explicit rollback, and record the result in a ledger. Semantic rules are in [docs/architecture.md](docs/architecture.md).
 
 Semantic rules for checksums, locks, and failure handling are in [docs/architecture.md](docs/architecture.md).
 
@@ -12,7 +20,7 @@ Semantic rules for checksums, locks, and failure handling are in [docs/architect
 
 - Node.js 22 or later
 - A MongoDB deployment you can reach with a connection string
-- A YAML changelog on disk
+- A YAML, JSON, XML, or formatted Mongo changelog on disk
 
 ## Install
 
@@ -88,7 +96,13 @@ databaseChangeLog:
             options: { unique: true, name: "users_email_unique" }
 ```
 
-Each changeset needs `id`, `author`, and at least one change. `comment` is optional. `rollback` is parsed and not executed.
+Each changeset needs `id`, `author`, and at least one change. `comment` is optional.
+
+`rollback` is a sequence of changes. BSONLog runs that sequence only when you run a rollback command. It does not invent a rollback. Drop, rename, validator, and data changes require a rollback block before `update` runs.
+
+Pass `--parameter name=value` to replace `${name}` before parsing. A missing parameter fails validation.
+
+`--contexts` and `--labels` filter changesets. A changeset with `dbms` other than `mongodb` is skipped. BSONLog does not emit SQL.
 
 ## Exit codes
 
@@ -99,16 +113,28 @@ Each changeset needs `id`, `author`, and at least one change. `comment` is optio
 | 2 | Lock not acquired |
 | 3 | Usage error |
 
+## Roll back, mark, and tag
+
+`rollback-one` runs the rollback block of the latest ledger row. `rollback-count` takes `--count`. `rollback` takes `--tag` and rolls back changesets applied after that tag. Tags are stored in the ledger.
+
+```bash
+bsonlog tag --url "mongodb://127.0.0.1:27017" --database app --tag base
+bsonlog rollback-one --changelog changelog.yaml --url "mongodb://127.0.0.1:27017" --database app
+```
+
+`update-count` applies at most `--count` pending changesets. `mark-ran` writes ledger rows without running changes. `clear-checksums` stores the current file checksum for rows that already exist. It does not reapply changes.
+
 ## Not in this version
 
 This version does not include:
 
-- Rollback execution
-- JSON, XML, or formatted changelogs
-- Include files, contexts, labels, parameters, or preconditions
-- `update-count`, `mark-ran`, `clear-checksums`, or tags
-- Snapshot, diff, or changelog generation
+- Preconditions
+- Native `mongosh` scripts
+- Snapshot, diff, drift, or changelog generation
+- Policy checks and shell completion
 - SQL output
+
+Formatted `.js` changelogs are parsed and not executed. XML does not represent insert, update, delete, or validator changes. Include files must stay under the changelog directory. `includeAll` reads one directory and does not recurse.
 
 ## Baseline
 

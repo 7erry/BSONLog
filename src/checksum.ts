@@ -26,6 +26,44 @@ function changeForChecksum(change: Change): unknown {
         keys: change.keys,
         options: change.options,
       };
+    case "dropCollection":
+      return { type: change.type, collectionName: change.collectionName };
+    case "dropIndex":
+      return { type: change.type, collectionName: change.collectionName, indexName: change.indexName };
+    case "collectionValidator":
+      return {
+        type: change.type,
+        collectionName: change.collectionName,
+        validator: change.validator,
+        validationLevel: change.validationLevel ?? null,
+        validationAction: change.validationAction ?? null,
+      };
+    case "renameCollection":
+      return { type: change.type, collectionName: change.collectionName, newName: change.newName };
+    case "runCommand":
+      return {
+        type: change.type,
+        command: change.command,
+        collectionName: change.collectionName ?? null,
+        arguments: change.arguments,
+      };
+    case "insert":
+      return { type: change.type, collectionName: change.collectionName, documents: change.documents };
+    case "update":
+      return {
+        type: change.type,
+        collectionName: change.collectionName,
+        filter: change.filter,
+        update: change.update,
+        many: change.many,
+      };
+    case "delete":
+      return {
+        type: change.type,
+        collectionName: change.collectionName,
+        filter: change.filter,
+        many: change.many,
+      };
     default:
       return assertNever(change);
   }

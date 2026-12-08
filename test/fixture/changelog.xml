@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog>
+  <changeSet id="001-users" author="platform">
+    <createCollection collectionName="users"/>
+    <createIndex collectionName="users" unique="true" name="users_email_unique">
+      <key field="email" direction="1"/>
+    </createIndex>
+  </changeSet>
+</databaseChangeLog>

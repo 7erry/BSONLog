@@ -1,0 +1,20 @@
+{
+  "databaseChangeLog": [
+    {
+      "changeSet": {
+        "id": "001-users",
+        "author": "platform",
+        "changes": [
+          { "createCollection": { "collectionName": "users" } },
+          {
+            "createIndex": {
+              "collectionName": "users",
+              "keys": { "email": 1 },
+              "options": { "unique": true, "name": "users_email_unique" }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
