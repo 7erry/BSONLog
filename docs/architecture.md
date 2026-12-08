@@ -128,6 +128,7 @@ Supported in this version:
 - `createCollection`, `createIndex`, `dropCollection`, `dropIndex`, `collectionValidator`, `renameCollection`, allowlisted `runCommand`, `insert`, `update`, and `delete`
 - Preconditions with `HALT`, `WARN`, `MARK_RAN`, and `CONTINUE`
 - `native` mongosh changesets with an explicit executor, timeout, and rollback script
+- `snapshot`, `diff`, `drift`, and `generate-changelog` for collections, validators, and indexes
 - `validate`, `status`, `update`, `update-count`, `history`, `rollback`, `rollback-count`, `rollback-one`, `mark-ran`, `clear-checksums`, `tag`, `--dry-run`, and `--json` on update and rollback
 - Ledger, tags, lease lock, JSON logs on stderr, and secret redaction
 
@@ -163,7 +164,6 @@ Set `BSONLOG_MONGOSH` when the binary is not named `mongosh` on `PATH`.
 Deferred:
 
 - `failOnError` as a changeset flag separate from preconditions
-- Snapshot, diff, drift, and changelog generation
 - Policy checks, secret-provider plugins, installers, and shell completion
 
 Unsupported:

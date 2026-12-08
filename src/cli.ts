@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readFileSync, writeFileSync } from "node:fs";
 import { Command, CommanderError } from "commander";
 import { BsonlogError, EXIT_USAGE, EXIT_VALIDATION } from "./errors.js";
 import { runClearChecksums, runMarkRan, runRollback, runTag } from "./execute/admin.js";
@@ -7,6 +8,13 @@ import { log } from "./log.js";
 import { readLedger } from "./mongo/ledger.js";
 import { withDatabase } from "./mongo/client.js";
 import { parseChangelog } from "./parse/load.js";
+import {
+  captureSnapshot,
+  changelogYaml,
+  diffSnapshots,
+  parseSnapshot,
+  serializeSnapshot,
+} from "./snapshot/snapshot.js";
 import { buildPlan } from "./plan/plan.js";
 import { redactText } from "./redact.js";
 
@@ -219,6 +227,61 @@ async function main(): Promise<void> {
     });
 
   program
+    .command("snapshot")
+    .requiredOption("--url <uri>", "MongoDB connection string")
+    .requiredOption("--database <name>", "target database")
+    .requiredOption("--out <file>", "snapshot output file")
+    .action(async (opts: { url: string; database: string; out: string }) => {
+      await withDatabase(opts.url, opts.database, async ({ db }) => {
+        writeFileSync(opts.out, serializeSnapshot(await captureSnapshot(db)), "utf8");
+      });
+      process.stdout.write(`wrote ${opts.out}\n`);
+    });
+
+  program
+    .command("diff")
+    .requiredOption("--from <file>", "snapshot file")
+    .requiredOption("--to <file>", "snapshot file")
+    .option("--json", "print JSON on stdout")
+    .action((opts: { from: string; to: string; json?: boolean }) => {
+      printDiff(diffSnapshots(parseSnapshot(readFileSync(opts.from, "utf8")), parseSnapshot(readFileSync(opts.to, "utf8"))), opts.json === true);
+    });
+
+  program
+    .command("drift")
+    .requiredOption("--url <uri>", "MongoDB connection string")
+    .requiredOption("--database <name>", "target database")
+    .requiredOption("--snapshot <file>", "snapshot file")
+    .option("--json", "print JSON on stdout")
+    .action(async (opts: { url: string; database: string; snapshot: string; json?: boolean }) => {
+      const target = parseSnapshot(readFileSync(opts.snapshot, "utf8"));
+      await withDatabase(opts.url, opts.database, async ({ db }) => {
+        printDiff(diffSnapshots(await captureSnapshot(db), target), opts.json === true);
+      });
+    });
+
+  program
+    .command("generate-changelog")
+    .requiredOption("--from <file>", "snapshot file")
+    .requiredOption("--to <file>", "snapshot file")
+    .requiredOption("--out <file>", "changelog output file")
+    .action((opts: { from: string; to: string; out: string }) => {
+      const report = diffSnapshots(parseSnapshot(readFileSync(opts.from, "utf8")), parseSnapshot(readFileSync(opts.to, "utf8")));
+      const yaml = changelogYaml(report);
+      if (yaml === "") {
+        throw new BsonlogError("no representable changes to write", EXIT_VALIDATION);
+      }
+      writeFileSync(opts.out, yaml, "utf8");
+      for (const item of report.unsupported) {
+        process.stderr.write(`${item}\n`);
+      }
+      process.stdout.write(`wrote ${opts.out}\n`);
+      if (report.unsupported.length > 0) {
+        throw new BsonlogError("generated changelog omits unsupported objects", EXIT_VALIDATION);
+      }
+    });
+
+  program
     .command("tag")
     .requiredOption("--url <uri>", "MongoDB connection string")
     .requiredOption("--database <name>", "target database")
@@ -295,6 +358,19 @@ async function printRollback(
   }
   for (const result of results) {
     process.stdout.write(`${result.outcome} ${result.id}\n`);
+  }
+}
+
+function printDiff(report: ReturnType<typeof diffSnapshots>, json: boolean): void {
+  if (json) {
+    process.stdout.write(`${JSON.stringify(report)}\n`);
+    return;
+  }
+  for (const change of report.changes) {
+    process.stdout.write(`${change.type}\n`);
+  }
+  for (const item of report.unsupported) {
+    process.stdout.write(`unsupported ${item}\n`);
   }
 }
 

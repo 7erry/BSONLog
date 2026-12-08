@@ -136,11 +136,18 @@ A `native` change runs a `mongosh` script. Set `executor` to `mongosh`, set `tim
 
 You need `mongosh` on `PATH`. A missing binary, a script error, bad credentials, or a timeout fails the command.
 
+## Snapshot and drift
+
+`snapshot` writes a normalized JSON snapshot of collections, validators, and indexes. Control collections `bsonlogChangeLog` and `bsonlogLock` are omitted. Documents are not included.
+
+`diff` compares two snapshot files. `drift` compares the live database with a snapshot file and lists changes that would make the database match the file. `generate-changelog` writes a changelog for differences BSONLog can represent. It prints anything it cannot represent, including views, capped collections, and document contents of a dropped collection. A generated drop includes an explicit `createCollection` rollback. That rollback does not restore documents.
+
+Shell completion is not included.
+
 ## Not in this version
 
 This version does not include:
 
-- Snapshot, diff, drift, or changelog generation
 - Policy checks and shell completion
 - SQL output
 
