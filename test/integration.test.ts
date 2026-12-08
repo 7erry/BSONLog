@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { MongoClient } from "mongodb";
 import { BsonlogError } from "../src/errors.js";
@@ -206,6 +208,107 @@ test("insert without rollback does not write", { skip: reachable ? false : skipR
     await client.db(database).dropDatabase();
     await client.close();
   }
+});
+
+test("a stale lock can be taken and a live lock cannot", { skip: reachable ? false : skipReason }, async () => {
+  const database = dbName();
+  const client = await connectMongo(url);
+  try {
+    const db = client.db(database);
+    const locks = db.collection<{ _id: string; owner: string; acquiredAt: Date; expiresAt: Date }>("bsonlogLock");
+    await locks.insertOne({
+      _id: "bsonlog",
+      owner: "expired-owner",
+      acquiredAt: new Date(Date.now() - 120_000),
+      expiresAt: new Date(Date.now() - 1_000),
+    });
+    await acquireLock(db, "new-owner", { leaseMs: 60_000, timeoutMs: 2_000 });
+    const taken = await locks.findOne({ _id: "bsonlog" });
+    assert.equal(taken?.["owner"], "new-owner");
+    await assert.rejects(
+      () => acquireLock(db, "other-owner", { leaseMs: 60_000, timeoutMs: 300 }),
+      (error: unknown) => error instanceof BsonlogError && error.exitCode === 2,
+    );
+    await releaseLock(db, "new-owner");
+  } finally {
+    await client.db(database).dropDatabase();
+    await client.close();
+  }
+});
+
+test("precondition HALT writes nothing", { skip: reachable ? false : skipReason }, async () => {
+  const database = dbName();
+  const file = writeChangelog(`databaseChangeLog:
+  - changeSet:
+      id: gated
+      author: platform
+      preConditions:
+        onFail: HALT
+        onError: HALT
+        checks:
+          - collectionExists:
+              collectionName: missing
+      changes:
+        - createCollection:
+            collectionName: users
+`);
+  const client = await connectMongo(url);
+  try {
+    await assert.rejects(
+      () => runUpdate({ changelogPath: file, url, database, dryRun: false }),
+      (error: unknown) => error instanceof BsonlogError && error.message.includes("precondition failed"),
+    );
+    assert.equal(await client.db(database).listCollections({ name: "users" }).hasNext(), false);
+    assert.equal((await readLedger(client.db(database))).length, 0);
+  } finally {
+    await client.db(database).dropDatabase();
+    await client.close();
+  }
+});
+
+test("unknown faults do not exit as success", { skip: reachable ? false : skipReason }, async () => {
+  const database = dbName();
+  const file = writeChangelog(fixture);
+  const client = await connectMongo(url);
+  try {
+    await assert.rejects(
+      () => runUpdate({ changelogPath: file, url, database, dryRun: false, fault: "before-command" }),
+      (error: unknown) => error instanceof BsonlogError && error.message.includes("outcome unknown"),
+    );
+    assert.equal(await client.db(database).listCollections({ name: "users" }).hasNext(), false);
+
+    await assert.rejects(
+      () => runUpdate({ changelogPath: file, url, database, dryRun: false, fault: "after-command" }),
+      (error: unknown) => error instanceof BsonlogError && error.message.includes("Rerun update"),
+    );
+    assert.equal(await client.db(database).listCollections({ name: "users" }).hasNext(), true);
+    assert.equal((await readLedger(client.db(database))).length, 0);
+
+    await client.db(database).dropCollection("users");
+    await assert.rejects(
+      () => runUpdate({ changelogPath: file, url, database, dryRun: false, fault: "ledger-write" }),
+      (error: unknown) => error instanceof BsonlogError && error.message.includes("outcome unknown"),
+    );
+    assert.equal((await readLedger(client.db(database))).length, 0);
+    assert.equal(await client.db(database).listCollections({ name: "users" }).hasNext(), true);
+  } finally {
+    await client.db(database).dropDatabase();
+    await client.close();
+  }
+});
+
+test("update --json prints a result object", { skip: reachable ? false : skipReason }, () => {
+  const database = dbName();
+  const file = writeChangelog(fixture);
+  const cli = join(dirname(fileURLToPath(import.meta.url)), "../src/cli.js");
+  const result = spawnSync(
+    process.execPath,
+    [cli, "update", "--changelog", file, "--url", url, "--database", database, "--dry-run", "--json"],
+    { encoding: "utf8" },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const parsed: unknown = JSON.parse(result.stdout);
+  assert.ok(typeof parsed === "object" && parsed !== null && "results" in parsed);
 });
 
 function dbName(): string {

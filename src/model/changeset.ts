@@ -101,6 +101,22 @@ export type Change =
   | UpdateChange
   | DeleteChange;
 
+export type PreconditionAction = "HALT" | "WARN" | "MARK_RAN" | "CONTINUE";
+
+export type PreconditionCheck =
+  | { readonly type: "databaseExists"; readonly name: string }
+  | { readonly type: "collectionExists"; readonly collectionName: string }
+  | { readonly type: "indexExists"; readonly collectionName: string; readonly indexName: string }
+  | { readonly type: "documentExists"; readonly collectionName: string; readonly filter: JsonObject };
+
+export interface Preconditions {
+  readonly onFail: PreconditionAction;
+  readonly onError: PreconditionAction;
+  readonly checks: readonly PreconditionCheck[];
+}
+
+export type FaultPoint = "before-command" | "after-command" | "ledger-write";
+
 export interface ChangeSet {
   readonly id: string;
   readonly author: string;
@@ -113,6 +129,7 @@ export interface ChangeSet {
   readonly dbms?: string;
   readonly runAlways?: boolean;
   readonly runOnChange?: boolean;
+  readonly preconditions?: Preconditions;
 }
 
 export interface ExecutionOptions {
@@ -124,4 +141,5 @@ export interface ExecutionOptions {
   readonly contexts?: readonly string[];
   readonly labels?: readonly string[];
   readonly count?: number;
+  readonly fault?: FaultPoint;
 }

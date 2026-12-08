@@ -16,6 +16,9 @@ import {
   type CreateIndexChange,
   type JsonObject,
   type JsonValue,
+  type PreconditionAction,
+  type PreconditionCheck,
+  type Preconditions,
   type RunCommandName,
 } from "../model/changeset.js";
 import type { ParseContext } from "./load.js";
@@ -32,10 +35,12 @@ const CHANGESET_KEYS = new Set([
   "dbms",
   "runAlways",
   "runOnChange",
+  "preConditions",
 ]);
 const COLLECTION_KEYS = new Set(["collectionName"]);
 const INDEX_KEYS = new Set(["collectionName", "keys", "options"]);
 const INDEX_OPTION_KEYS = new Set(["unique", "name"]);
+const PRECONDITION_ACTIONS = new Set(["HALT", "WARN", "MARK_RAN", "CONTINUE"]);
 const LEVELS = new Set(["off", "strict", "moderate"]);
 const ACTIONS = new Set(["error", "warn"]);
 
@@ -183,6 +188,7 @@ function parseChangeSet(node: Node | null, file: string, counter: LineCounter): 
     dbms?: string;
     runAlways?: boolean;
     runOnChange?: boolean;
+    preconditions?: Preconditions;
   } = { id, author, changes, file };
   if (values.has("comment")) {
     draft.comment = requiredString(values.get("comment") ?? null, file, counter, "comment");
@@ -205,7 +211,76 @@ function parseChangeSet(node: Node | null, file: string, counter: LineCounter): 
   if (values.has("runOnChange")) {
     draft.runOnChange = requiredBoolean(values.get("runOnChange") ?? null, file, counter, "runOnChange");
   }
+  if (values.has("preConditions")) {
+    draft.preconditions = parsePreconditions(values.get("preConditions") ?? null, file, counter);
+  }
   return draft;
+}
+
+function parsePreconditions(node: Node | null, file: string, counter: LineCounter): Preconditions {
+  const fields = fieldMap(node, new Set(["onFail", "onError", "checks"]), file, counter);
+  const checksNode = fields.get("checks") ?? null;
+  if (!isSeq(checksNode) || checksNode.items.length === 0) {
+    throw new BsonlogError(`${location(file, counter, checksNode)}: checks must be a non-empty sequence`, EXIT_VALIDATION);
+  }
+  return {
+    onFail: preconditionAction(fields.get("onFail") ?? null, file, counter, "onFail"),
+    onError: preconditionAction(fields.get("onError") ?? null, file, counter, "onError"),
+    checks: checksNode.items.map((item) => parsePreconditionCheck(expectNode(item, file), file, counter)),
+  };
+}
+
+function parsePreconditionCheck(node: Node, file: string, counter: LineCounter): PreconditionCheck {
+  const map = asMap(node, file, counter, "precondition");
+  const entries = mapEntries(map, file, counter);
+  if (entries.length !== 1 || entries[0] === undefined) {
+    throw new BsonlogError(`${location(file, counter, node)}: a precondition must contain one check`, EXIT_VALIDATION);
+  }
+  const entry = entries[0];
+  if (entry.key === "databaseExists") {
+    const fields = fieldMap(entry.value, new Set(["name"]), file, counter);
+    return { type: "databaseExists", name: requiredString(fields.get("name") ?? null, file, counter, "name") };
+  }
+  if (entry.key === "collectionExists") {
+    const fields = fieldMap(entry.value, new Set(["collectionName"]), file, counter);
+    return {
+      type: "collectionExists",
+      collectionName: collectionName(fields.get("collectionName") ?? null, file, counter),
+    };
+  }
+  if (entry.key === "indexExists") {
+    const fields = fieldMap(entry.value, new Set(["collectionName", "indexName"]), file, counter);
+    return {
+      type: "indexExists",
+      collectionName: collectionName(fields.get("collectionName") ?? null, file, counter),
+      indexName: requiredString(fields.get("indexName") ?? null, file, counter, "indexName"),
+    };
+  }
+  if (entry.key === "documentExists") {
+    const fields = fieldMap(entry.value, new Set(["collectionName", "filter"]), file, counter);
+    return {
+      type: "documentExists",
+      collectionName: collectionName(fields.get("collectionName") ?? null, file, counter),
+      filter: asJsonObject(fields.get("filter") ?? null, file, counter, "filter"),
+    };
+  }
+  throw new BsonlogError(`${location(file, counter, entry.keyNode)}: unknown precondition ${entry.key}`, EXIT_VALIDATION);
+}
+
+function preconditionAction(
+  node: Node | null,
+  file: string,
+  counter: LineCounter,
+  label: string,
+): PreconditionAction {
+  const value = requiredString(node, file, counter, label);
+  if (!PRECONDITION_ACTIONS.has(value)) {
+    throw new BsonlogError(`${location(file, counter, node)}: ${label} must be HALT, WARN, MARK_RAN, or CONTINUE`, EXIT_VALIDATION);
+  }
+  if (value === "HALT" || value === "WARN" || value === "MARK_RAN" || value === "CONTINUE") {
+    return value;
+  }
+  throw new BsonlogError(`${location(file, counter, node)}: ${label} must be HALT, WARN, MARK_RAN, or CONTINUE`, EXIT_VALIDATION);
 }
 
 function parseRollback(node: Node | null, file: string, counter: LineCounter): Change[] {

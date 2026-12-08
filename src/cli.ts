@@ -36,6 +36,7 @@ interface UpdateOpts {
   contexts?: string;
   labels?: string;
   count?: string;
+  json?: boolean;
 }
 
 interface HistoryOpts {
@@ -52,6 +53,7 @@ interface MaintenanceOpts {
   count?: string;
   tag?: string;
   changeset?: string;
+  json?: boolean;
 }
 
 async function main(): Promise<void> {
@@ -118,6 +120,7 @@ async function main(): Promise<void> {
     .requiredOption("--url <uri>", "MongoDB connection string")
     .requiredOption("--database <name>", "target database")
     .option("--dry-run", "read only; do not lock or write")
+    .option("--json", "print JSON on stdout")
     .option("--parameter <pair...>", "name=value substitution")
     .option("--contexts <list>", "comma-separated contexts")
     .option("--labels <list>", "comma-separated labels")
@@ -131,6 +134,7 @@ async function main(): Promise<void> {
     .requiredOption("--url <uri>", "MongoDB connection string")
     .requiredOption("--database <name>", "target database")
     .requiredOption("--count <n>", "maximum pending changesets to apply")
+    .option("--json", "print JSON on stdout")
     .option("--parameter <pair...>", "name=value substitution")
     .option("--contexts <list>", "comma-separated contexts")
     .option("--labels <list>", "comma-separated labels")
@@ -144,6 +148,7 @@ async function main(): Promise<void> {
     .requiredOption("--url <uri>", "MongoDB connection string")
     .requiredOption("--database <name>", "target database")
     .requiredOption("--tag <name>", "roll back changesets applied after this tag")
+    .option("--json", "print JSON on stdout")
     .option("--parameter <pair...>", "name=value substitution")
     .action(async (opts: MaintenanceOpts) => {
       if (opts.tag === undefined) {
@@ -158,6 +163,7 @@ async function main(): Promise<void> {
     .requiredOption("--url <uri>", "MongoDB connection string")
     .requiredOption("--database <name>", "target database")
     .requiredOption("--count <n>", "number of changesets to roll back")
+    .option("--json", "print JSON on stdout")
     .option("--parameter <pair...>", "name=value substitution")
     .action(async (opts: MaintenanceOpts) => {
       await printRollback(opts, { count: positiveInt(opts.count, "count") });
@@ -169,6 +175,7 @@ async function main(): Promise<void> {
     .requiredOption("--url <uri>", "MongoDB connection string")
     .requiredOption("--database <name>", "target database")
     .option("--parameter <pair...>", "name=value substitution")
+    .option("--json", "print JSON on stdout")
     .action(async (opts: MaintenanceOpts) => {
       await printRollback(opts, { count: 1 });
     });
@@ -256,6 +263,10 @@ async function printUpdate(opts: UpdateOpts, count: number | undefined): Promise
     ...filterOf(opts.contexts, opts.labels),
     ...(count !== undefined ? { count } : {}),
   });
+  if (opts.json === true) {
+    process.stdout.write(`${JSON.stringify({ results: report.results, checks: report.checks })}\n`);
+    return;
+  }
   for (const check of report.checks) {
     process.stdout.write(
       `dry-run ${check.id} ${check.operation} ${check.target} exists=${String(check.exists)}\n`,
@@ -278,6 +289,10 @@ async function printRollback(
     ...(target.count !== undefined ? { count: target.count } : {}),
     ...(target.tag !== undefined ? { tag: target.tag } : {}),
   });
+  if (opts.json === true) {
+    process.stdout.write(`${JSON.stringify({ results })}\n`);
+    return;
+  }
   for (const result of results) {
     process.stdout.write(`${result.outcome} ${result.id}\n`);
   }

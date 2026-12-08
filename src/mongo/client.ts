@@ -9,8 +9,14 @@ export interface ServerInfo {
   readonly topology: Topology;
 }
 
+export const COMMAND_TIMEOUT_MS = 30_000;
+export const COMMAND_ATTEMPTS = 3;
+
 export async function connectMongo(url: string): Promise<MongoClient> {
-  const client = new MongoClient(url, { serverSelectionTimeoutMS: 10_000 });
+  const client = new MongoClient(url, {
+    serverSelectionTimeoutMS: 10_000,
+    socketTimeoutMS: COMMAND_TIMEOUT_MS,
+  });
   await client.connect();
   return client;
 }

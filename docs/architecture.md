@@ -130,14 +130,34 @@ Supported in this version:
 - `${parameter}` substitution, contexts, labels, and `dbms: mongodb`
 - `runAlways` and `runOnChange`
 - `createCollection`, `createIndex`, `dropCollection`, `dropIndex`, `collectionValidator`, `renameCollection`, allowlisted `runCommand`, `insert`, `update`, and `delete`
-- `validate`, `status`, `update`, `update-count`, `history`, `rollback`, `rollback-count`, `rollback-one`, `mark-ran`, `clear-checksums`, `tag`, and `--dry-run`
+- Preconditions with `HALT`, `WARN`, `MARK_RAN`, and `CONTINUE`
+- `validate`, `status`, `update`, `update-count`, `history`, `rollback`, `rollback-count`, `rollback-one`, `mark-ran`, `clear-checksums`, `tag`, `--dry-run`, and `--json` on update and rollback
 - Ledger, tags, lease lock, JSON logs on stderr, and secret redaction
 
 `runCommand` accepts only `ping`, `buildInfo`, `collStats`, `dbStats`, `listCollections`, `listIndexes`, `hello`, and `connectionStatus`.
 
+## Preconditions
+
+A changeset can declare `preConditions` with `onFail`, `onError`, and `checks`. Checks are `databaseExists`, `collectionExists`, `indexExists`, and `documentExists`. `databaseExists` lists databases, so the MongoDB user needs permission to run `listDatabases`.
+
+`onFail` runs when a check returns false. `onError` runs when a check throws.
+
+| Action | Result |
+| --- | --- |
+| `HALT` | The command fails. BSONLog does not write a ledger row for that changeset. |
+| `WARN` | BSONLog logs a warning and runs the changeset. |
+| `MARK_RAN` | BSONLog writes a ledger row and does not run the changes. |
+| `CONTINUE` | BSONLog skips the changeset and does not write a ledger row. |
+
+## Retries and timeouts
+
+Each change is retried up to 3 times when the driver reports a network or server-selection error. The Mongo client sets `socketTimeoutMS` to 30 seconds. The driver build in this repo ignores `timeoutMS`. A timeout or a lost response is an unknown outcome. The command exits non-zero and tells you to rerun `update`. The rerun reconciles objects that already match. Compare documents before you rerun a data change that is not idempotent.
+
+`update` and rollback commands accept `--json`. The result is one JSON object on stdout.
+
 Deferred:
 
-- Preconditions and `failOnError`
+- `failOnError` as a changeset flag separate from preconditions
 - Native `mongosh` changesets
 - Snapshot, diff, drift, and changelog generation
 - Policy checks, secret-provider plugins, installers, and shell completion

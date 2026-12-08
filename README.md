@@ -104,6 +104,12 @@ Pass `--parameter name=value` to replace `${name}` before parsing. A missing par
 
 `--contexts` and `--labels` filter changesets. A changeset with `dbms` other than `mongodb` is skipped. BSONLog does not emit SQL.
 
+## Preconditions
+
+Add `preConditions` when a changeset should check that a database, collection, index, or document exists. `onFail` and `onError` accept `HALT`, `WARN`, `MARK_RAN`, and `CONTINUE`. `HALT` fails the command. `WARN` logs a warning and runs the change. `MARK_RAN` records the changeset and does not run it. `CONTINUE` skips it.
+
+`update` and the rollback commands accept `--json`.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -128,7 +134,6 @@ bsonlog rollback-one --changelog changelog.yaml --url "mongodb://127.0.0.1:27017
 
 This version does not include:
 
-- Preconditions
 - Native `mongosh` scripts
 - Snapshot, diff, drift, or changelog generation
 - Policy checks and shell completion

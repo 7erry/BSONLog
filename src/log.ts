@@ -1,6 +1,6 @@
 import { redactText } from "./redact.js";
 
-export type LogLevel = "info" | "error";
+export type LogLevel = "info" | "warn" | "error";
 
 export function log(
   level: LogLevel,

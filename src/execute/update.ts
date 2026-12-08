@@ -1,12 +1,13 @@
 import type { Db } from "mongodb";
 import { BsonlogError, EXIT_VALIDATION, assertNever } from "../errors.js";
-import type { ChangeSet, ExecutionOptions } from "../model/changeset.js";
+import type { ChangeSet, ExecutionOptions, FaultPoint } from "../model/changeset.js";
 import { withDatabase, type ServerInfo } from "../mongo/client.js";
 import { insertLedger, readLedger, saveLedger, type LedgerOutcome } from "../mongo/ledger.js";
 import { parseChangelog } from "../parse/load.js";
 import { buildPlan, type PlanItem } from "../plan/plan.js";
 import { currentActor, readToolVersion } from "../runtime.js";
 import { applyChange, assertExplicitRollback, existenceFor, unknownOutcome } from "./change.js";
+import { evaluatePreconditions } from "./preconditions.js";
 import { withMigrationLock } from "./session.js";
 
 export interface AppliedOutcome {
@@ -59,10 +60,10 @@ export async function runUpdate(options: ExecutionOptions): Promise<UpdateReport
             break;
           }
           remaining -= 1;
-          results.push(await applyPlanItem(db, item, options.changelogPath));
+          results.push(await applyPlanItem(db, item, options.changelogPath, options.fault));
           continue;
         }
-        results.push(await applyPlanItem(db, item, options.changelogPath));
+        results.push(await applyPlanItem(db, item, options.changelogPath, options.fault));
       }
       return { server, results, checks: [] };
     });
@@ -96,7 +97,12 @@ function dryRunResult(item: PlanItem): AppliedOutcome {
   }
 }
 
-async function applyPlanItem(db: Db, item: PlanItem, changelogFile: string): Promise<AppliedOutcome> {
+async function applyPlanItem(
+  db: Db,
+  item: PlanItem,
+  changelogFile: string,
+  fault: FaultPoint | undefined,
+): Promise<AppliedOutcome> {
   switch (item.action) {
     case "applied":
     case "skipped":
@@ -104,7 +110,14 @@ async function applyPlanItem(db: Db, item: PlanItem, changelogFile: string): Pro
     case "checksum-mismatch":
       throw checksumError(item);
     case "pending": {
-      const outcome = await applyChangeSet(db, item.changeSet);
+      const decision = await evaluatePreconditions(db, item.changeSet);
+      if (decision === "skip") {
+        return { id: item.changeSet.id, outcome: "skipped" };
+      }
+      const outcome = decision === "mark-ran" ? "executed" : await applyChangeSet(db, item.changeSet, fault);
+      if (fault === "ledger-write") {
+        throw unknownOutcome(item.changeSet.id);
+      }
       const entry = {
         schemaVersion: 1 as const,
         changeSetId: item.changeSet.id,
@@ -136,10 +149,14 @@ async function applyPlanItem(db: Db, item: PlanItem, changelogFile: string): Pro
   }
 }
 
-async function applyChangeSet(db: Db, changeSet: ChangeSet): Promise<LedgerOutcome> {
+async function applyChangeSet(
+  db: Db,
+  changeSet: ChangeSet,
+  fault: FaultPoint | undefined,
+): Promise<LedgerOutcome> {
   let reconciled = false;
   for (const change of changeSet.changes) {
-    const presence = await applyChange(db, changeSet.id, change);
+    const presence = await applyChange(db, changeSet.id, change, fault);
     if (presence === "existed") {
       reconciled = true;
     }

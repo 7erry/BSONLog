@@ -7,18 +7,25 @@ import {
   type Document,
 } from "mongodb";
 import { BsonlogError, EXIT_VALIDATION, assertNever } from "../errors.js";
-import type {
-  Change,
-  ChangeSet,
-  CreateIndexChange,
-  JsonObject,
-  JsonValue,
-  RunCommandChange,
-} from "../model/changeset.js";
+import type { Change, ChangeSet, CreateIndexChange, FaultPoint, JsonObject, RunCommandChange } from "../model/changeset.js";
+import { toDriverDocument } from "./document.js";
+import { withRetry } from "./retry.js";
 
-export async function applyChange(db: Db, changeSetId: string, change: Change): Promise<"created" | "existed"> {
+export async function applyChange(
+  db: Db,
+  changeSetId: string,
+  change: Change,
+  fault?: FaultPoint,
+): Promise<"created" | "existed"> {
   try {
-    return await applyChangeBody(db, changeSetId, change);
+    if (fault === "before-command") {
+      throw unknownOutcome(changeSetId);
+    }
+    const result = await withRetry(() => applyChangeBody(db, changeSetId, change));
+    if (fault === "after-command") {
+      throw unknownOutcome(changeSetId);
+    }
+    return result;
   } catch (error) {
     if (error instanceof BsonlogError) {
       throw error;
@@ -105,7 +112,7 @@ async function applyChangeBody(
     case "collectionValidator":
       await db.command({
         collMod: change.collectionName,
-        validator: toDocument(change.validator),
+        validator: toDriverDocument(change.validator),
         ...(change.validationLevel !== undefined ? { validationLevel: change.validationLevel } : {}),
         ...(change.validationAction !== undefined ? { validationAction: change.validationAction } : {}),
       });
@@ -119,8 +126,8 @@ async function applyChangeBody(
       return applyInsert(db, changeSetId, change.collectionName, change.documents);
     case "update": {
       const collection = db.collection(change.collectionName);
-      const filter = toDocument(change.filter);
-      const update = toDocument(change.update);
+      const filter = toDriverDocument(change.filter);
+      const update = toDriverDocument(change.update);
       if (change.many) {
         await collection.updateMany(filter, update);
       } else {
@@ -130,7 +137,7 @@ async function applyChangeBody(
     }
     case "delete": {
       const collection = db.collection(change.collectionName);
-      const filter = toDocument(change.filter);
+      const filter = toDriverDocument(change.filter);
       if (change.many) {
         await collection.deleteMany(filter);
       } else {
@@ -210,7 +217,7 @@ async function applyInsert(
   collectionName: string,
   documents: readonly JsonObject[],
 ): Promise<"created" | "existed"> {
-  const docs = documents.map((document) => toDocument(document));
+  const docs = documents.map((document) => toDriverDocument(document));
   try {
     await db.collection(collectionName).insertMany(docs, { ordered: true });
     return "created";
@@ -238,10 +245,10 @@ function runCommandDocument(change: RunCommandChange): Document {
     case "connectionStatus":
     case "dbStats":
     case "listCollections":
-      return { [change.command]: 1, ...toDocument(change.arguments) };
+      return { [change.command]: 1, ...toDriverDocument(change.arguments) };
     case "collStats":
     case "listIndexes":
-      return { [change.command]: change.collectionName, ...toDocument(change.arguments) };
+      return { [change.command]: change.collectionName, ...toDriverDocument(change.arguments) };
     default:
       return assertNever(change.command);
   }
@@ -346,6 +353,3 @@ function reconciliationError(changeSetId: string, indexNameValue: string): Bsonl
   );
 }
 
-function toDocument(value: JsonValue): Document {
-  return JSON.parse(JSON.stringify(value)) as Document;
-}
