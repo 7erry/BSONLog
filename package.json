@@ -24,7 +24,7 @@
     "url": "https://github.com/7erry/BSONLog/issues"
   },
   "bin": {
-    "bsonlog": "./dist/src/cli.js"
+    "bsonlog": "dist/src/cli.js"
   },
   "exports": {
     ".": {
