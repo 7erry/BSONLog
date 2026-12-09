@@ -1,19 +1,43 @@
 {
   "name": "bsonlog",
   "version": "1.1.0",
-  "description": "MongoDB-only changelog migration tool",
+  "description": "MongoDB changelog migration tool with ledger tracking, checksums, and lease locking",
   "type": "module",
+  "keywords": [
+    "mongodb",
+    "migration",
+    "changelog",
+    "schema",
+    "database",
+    "liquibase",
+    "mongosh",
+    "mcp"
+  ],
+  "author": "7erry",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/7erry/BSONLog.git"
+  },
+  "homepage": "https://github.com/7erry/BSONLog#readme",
+  "bugs": {
+    "url": "https://github.com/7erry/BSONLog/issues"
+  },
   "bin": {
     "bsonlog": "./dist/src/cli.js"
   },
   "exports": {
-    ".": "./dist/src/index.js"
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    }
   },
+  "types": "./dist/src/index.d.ts",
   "engines": {
     "node": ">=22"
   },
   "files": [
-    "dist",
+    "dist/src",
     "docs",
     "README.md",
     "LICENSE"

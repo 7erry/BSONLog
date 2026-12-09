@@ -14,7 +14,17 @@ BSONLog keeps MongoDB schema and data changes in a versioned changelog, then app
 
 A one-off `mongosh` script does not record what already ran, does not fail when the file changes under you, and does not roll back unless you wrote the inverse. BSONLog stores each applied changeset, refuses a checksum mismatch, and runs rollback only when the changelog defines it. It is a migration tool. It is not a log format and it does not replace JSON application logs.
 
-## Quickstart
+## Installation
+
+```bash
+npm install bsonlog
+```
+
+This installs the `bsonlog` CLI globally accessible via `npx bsonlog` or locally in your project.
+
+## Quick Start
+
+1. Create a changelog file `changelog.yaml`:
 
 ```yaml
 databaseChangeLog:
@@ -26,15 +36,16 @@ databaseChangeLog:
             collectionName: users
 ```
 
+2. Set your MongoDB connection and run:
+
 ```bash
-npm install && npm run build && npm link
 export MONGODB_URL="mongodb://127.0.0.1:27017"
-bsonlog validate --changelog changelog.yaml
-bsonlog update --changelog changelog.yaml --database app --dry-run
-bsonlog update --changelog changelog.yaml --database app
+npx bsonlog validate --changelog changelog.yaml
+npx bsonlog update --changelog changelog.yaml --database app --dry-run
+npx bsonlog update --changelog changelog.yaml --database app
 ```
 
-`validate` only reads the file. `update` writes collections and a ledger in the `app` database. Run it again and the same changeset is skipped.
+`validate` reads only the file. `update` writes collections and a ledger in the `app` database. Run it again and the same changeset is skipped.
 
 ## Why a changelog, not an ad-hoc script
 
@@ -56,23 +67,19 @@ You can also run a server-side `updatePipeline`, record change-stream events wit
 - A MongoDB deployment you can reach with a connection string
 - A YAML, JSON, XML, or formatted Mongo changelog on disk
 
-## Install
+## Development Setup
 
-1. Clone the repository.
-2. Install dependencies and compile:
+To contribute or run from source:
 
-   ```bash
-   npm install
-   npm run build
-   ```
+```bash
+git clone https://github.com/7erry/BSONLog.git
+cd BSONLog
+npm install
+npm run build
+npm link
+```
 
-3. Run the CLI:
-
-   ```bash
-   node dist/src/cli.js --help
-   ```
-
-   `npm link` puts `bsonlog` on your `PATH`.
+Then run the CLI with `bsonlog --help`.
 
 ## Validate a changelog
 
@@ -204,7 +211,7 @@ The skill runs the CLI: `status`, `drift` when a snapshot exists, `validate`, `u
 ### Claude Code
 
 ```bash
-claude mcp add bsonlog -e MONGODB_URL="mongodb://localhost:27017" -- bsonlog mcp
+claude mcp add bsonlog -e MONGODB_URL="mongodb://localhost:27017" -- npx bsonlog mcp
 ```
 
 ### Claude Desktop and Cursor
@@ -213,8 +220,8 @@ claude mcp add bsonlog -e MONGODB_URL="mongodb://localhost:27017" -- bsonlog mcp
 {
   "mcpServers": {
     "bsonlog": {
-      "command": "bsonlog",
-      "args": ["mcp"],
+      "command": "npx",
+      "args": ["bsonlog", "mcp"],
       "env": {
         "MONGODB_URL": "mongodb://localhost:27017"
       }
@@ -225,7 +232,7 @@ claude mcp add bsonlog -e MONGODB_URL="mongodb://localhost:27017" -- bsonlog mcp
 
 ### HTTP
 
-`bsonlog mcp --http --port 8787` listens on `127.0.0.1` at `/mcp`. If `BSONLOG_MCP_TOKEN` is set, requests need `Authorization: Bearer <token>`. BSONLog does not host a public URL. Point Grok `server_url` at an HTTPS endpoint you run, for example `https://<host>/mcp`, and send that bearer token.
+`npx bsonlog mcp --http --port 8787` listens on `127.0.0.1` at `/mcp`. If `BSONLOG_MCP_TOKEN` is set, requests need `Authorization: Bearer <token>`. BSONLog does not host a public URL. Point Grok `server_url` at an HTTPS endpoint you run, for example `https://<host>/mcp`, and send that bearer token.
 
 MCP tools: `bsonlog_validate`, `bsonlog_status`, `bsonlog_drift` (snapshot diff), `bsonlog_plan` (dry-run), `bsonlog_apply`, and `bsonlog_rollback`. `validate` does not need MongoDB. The others use `MONGODB_URL` or a `url` argument.
 
