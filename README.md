@@ -10,9 +10,9 @@
   <a href="https://github.com/7erry/BSONLog/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License"></a>
 </p>
 
-BSONLog keeps MongoDB schema and data changes in a versioned changelog, then applies that changelog the same way in every environment.
+BSONLog is a schema changelog tool for MongoDB. You record each collection, index, and validator change in order, then apply that file the same way in every environment.
 
-A one-off `mongosh` script does not record what already ran, does not fail when the file changes under you, and does not roll back unless you wrote the inverse. BSONLog stores each applied changeset, refuses a checksum mismatch, and runs rollback only when the changelog defines it. It is a migration tool. It is not a log format and it does not replace JSON application logs.
+A one-off `mongosh` script does not record what already ran, does not fail when the file changes under you, and does not roll back unless you wrote the inverse. BSONLog stores each applied changeset, refuses a checksum mismatch, and runs rollback only when the changelog defines it. It is not a log format and it does not replace JSON application logs.
 
 ## Installation
 
@@ -46,6 +46,62 @@ npx bsonlog update --changelog changelog.yaml --database app
 ```
 
 `validate` reads only the file. `update` writes collections and a ledger in the `app` database. Run it again and the same changeset is skipped.
+
+## An evolving schema
+
+Save this as `changelog.yaml`. The first changeset creates `users`. Later changesets add a required `email` field and a unique index. You append changesets. You do not edit `001-users` after it has been applied.
+
+```yaml
+databaseChangeLog:
+  - changeSet:
+      id: "001-users"
+      author: "platform"
+      changes:
+        - createCollection:
+            collectionName: users
+  - changeSet:
+      id: "002-users-email"
+      author: "platform"
+      changes:
+        - collectionValidator:
+            collectionName: users
+            validationAction: error
+            validator:
+              $jsonSchema:
+                bsonType: object
+                required: [email]
+                properties:
+                  email:
+                    bsonType: string
+      rollback:
+        - collectionValidator:
+            collectionName: users
+            validator: {}
+  - changeSet:
+      id: "003-users-email-index"
+      author: "platform"
+      changes:
+        - createIndex:
+            collectionName: users
+            keys: { email: 1 }
+            options: { unique: true, name: "users_email_unique" }
+```
+
+First run. The database has no `users` collection. All three changesets are pending. `002-users-email` changes a validator, so pass `--allow-destructive`.
+
+```bash
+bsonlog validate --changelog changelog.yaml
+bsonlog update --changelog changelog.yaml --database app --dry-run
+bsonlog update --changelog changelog.yaml --database app --allow-destructive
+```
+
+`status` then shows each id as applied:
+
+```bash
+bsonlog status --changelog changelog.yaml --database app
+```
+
+Next week you append `004-users-name-index` to the same file. A second `update` skips `001` through `003` and applies only `004`. If someone edits `001-users` after it was applied, `status` and `update` fail with a checksum mismatch for that id.
 
 ## Why a changelog, not an ad-hoc script
 
@@ -156,7 +212,7 @@ Add `preConditions` when a changeset should check that a database, collection, i
 | Code | Meaning |
 | --- | --- |
 | 0 | Success |
-| 1 | Validation or migration error |
+| 1 | Validation or schema-changelog error |
 | 2 | Lock not acquired |
 | 3 | Usage error |
 

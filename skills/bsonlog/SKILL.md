@@ -5,7 +5,7 @@ description: Apply an ordered MongoDB changelog with BSONLog. Use when writing, 
 
 # BSONLog
 
-BSONLog applies an ordered changelog to one MongoDB database and records each changeset in `bsonlogChangeLog`. Connection string: `--url` or `MONGODB_URL`.
+BSONLog is a schema changelog tool. It applies an ordered changelog of collections, indexes, and validators to one MongoDB database and records each changeset in `bsonlogChangeLog`. Connection string: `--url` or `MONGODB_URL`.
 
 ## 1. Compare before editing
 

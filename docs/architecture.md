@@ -2,7 +2,7 @@
 
 ## Safety semantics
 
-BSONLog applies ordered changelogs to MongoDB. It is not Liquibase feature parity. Parsing a changelog does not run JavaScript and does not start a transaction.
+BSONLog is a schema changelog tool. It applies ordered collection, index, and validator changes to MongoDB. It is not Liquibase feature parity. Parsing a changelog does not run JavaScript and does not start a transaction.
 
 ## Runtime
 
@@ -54,7 +54,7 @@ When the ledger insert fails after the commands succeed, the next run reconciles
 
 ## Lock
 
-`update` acquires the lock before any migration write. Dry run does not acquire the lock and does not write.
+`update` acquires the lock before any schema-changelog write. Dry run does not acquire the lock and does not write.
 
 BSONLog takes over a lock only when `expiresAt` is in the past, or when the same owner refreshes it. An unexpired lock owned by someone else is never cleared.
 
@@ -106,7 +106,7 @@ bsonlog history  --url <uri> --database <name> [--json]
 
 `validate` reads the file only. URL and database are accepted so the command shape can grow, and they are unused.
 
-Exit codes: `0` success, `1` validation or migration error, `2` lock not acquired, `3` usage error.
+Exit codes: `0` success, `1` validation or schema-changelog error, `2` lock not acquired, `3` usage error.
 
 ## Baseline commands
 

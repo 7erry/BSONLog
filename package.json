@@ -1,11 +1,11 @@
 {
   "name": "bsonlog",
   "version": "1.1.1",
-  "description": "MongoDB changelog migration tool with ledger tracking, checksums, and lease locking",
+  "description": "MongoDB schema changelog tool",
   "type": "module",
   "keywords": [
     "mongodb",
-    "migration",
+    "schema-changelog",
     "changelog",
     "schema",
     "database",
