@@ -446,6 +446,18 @@ ${EXIT_CODE_HELP}`)
         });
 
         if (report.changelog === "") {
+          if (opts.json === true) {
+            process.stdout.write(`${JSON.stringify({
+              collections: [],
+              changelogFile: null,
+              schemaFile: null,
+              unsupported: report.unsupported,
+            })}\n`);
+          } else {
+            for (const item of report.unsupported) {
+              process.stderr.write(`warning: ${item}\n`);
+            }
+          }
           throw new BsonlogError("No collections found to generate changelog from", EXIT_VALIDATION);
         }
 

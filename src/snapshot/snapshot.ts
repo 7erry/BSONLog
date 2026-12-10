@@ -152,7 +152,19 @@ export function parseSnapshot(text: string): DatabaseSnapshot {
 }
 
 export function diffSnapshots(from: DatabaseSnapshot, to: DatabaseSnapshot): DiffReport {
-  const unsupported = [...from.unsupported, ...to.unsupported];
+  const fromUnsupportedSet = new Set(from.unsupported);
+  const toUnsupportedSet = new Set(to.unsupported);
+  const unsupported: string[] = [];
+  for (const item of to.unsupported) {
+    if (!fromUnsupportedSet.has(item)) {
+      unsupported.push(`added: ${item}`);
+    }
+  }
+  for (const item of from.unsupported) {
+    if (!toUnsupportedSet.has(item)) {
+      unsupported.push(`removed: ${item}`);
+    }
+  }
   const fromMap = new Map(from.collections.map((collection) => [collection.name, collection]));
   const toMap = new Map(to.collections.map((collection) => [collection.name, collection]));
   const removed = [...fromMap.keys()].filter((name) => !toMap.has(name)).sort();

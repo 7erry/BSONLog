@@ -54,7 +54,41 @@ export async function generateFromDatabase(
 
 async function listTargetCollections(db: Db, options: GenerateOptions, unsupported: string[]): Promise<string[]> {
   if (options.collection !== undefined) {
-    return [options.collection];
+    const name = options.collection;
+    if (CONTROL.has(name)) {
+      unsupported.push(`${name} is an internal BSONLog collection and cannot be generated`);
+      return [];
+    }
+    if (isSystemCollection(name)) {
+      unsupported.push(`${name} is a MongoDB system collection and cannot be generated`);
+      return [];
+    }
+    const info = await db.listCollections({ name }, { nameOnly: false }).toArray();
+    const entry = info[0];
+    if (entry === undefined) {
+      unsupported.push(`collection ${name} not found`);
+      return [];
+    }
+    const entryRecord = entry as unknown as Record<string, unknown>;
+    const type = typeof entryRecord["type"] === "string" ? entryRecord["type"] : "collection";
+    if (type === "view") {
+      unsupported.push(`view ${name} is not representable`);
+      return [];
+    }
+    if (type === "timeseries") {
+      unsupported.push(`time-series collection ${name} is not representable`);
+      return [];
+    }
+    const entryOptions = isRecord(entryRecord["options"]) ? entryRecord["options"] : {};
+    if (entryOptions["timeseries"] !== undefined) {
+      unsupported.push(`time-series collection ${name} is not representable`);
+      return [];
+    }
+    if (entryOptions["capped"] === true) {
+      unsupported.push(`capped collection ${name} is not representable`);
+      return [];
+    }
+    return [name];
   }
 
   const listed = await db.listCollections({}, { nameOnly: false }).toArray();
@@ -79,12 +113,16 @@ async function listTargetCollections(db: Db, options: GenerateOptions, unsupport
       }
       continue;
     }
-    const options = isRecord(entryRecord["options"]) ? entryRecord["options"] : {};
-    if (options["timeseries"] !== undefined) {
+    const entryOptions = isRecord(entryRecord["options"]) ? entryRecord["options"] : {};
+    if (entryOptions["timeseries"] !== undefined) {
       if (!seenTimeSeries.has(name)) {
         seenTimeSeries.add(name);
         unsupported.push(`time-series collection ${name} is not representable`);
       }
+      continue;
+    }
+    if (entryOptions["capped"] === true) {
+      unsupported.push(`capped collection ${name} is not representable`);
       continue;
     }
     result.push(name);

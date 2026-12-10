@@ -502,7 +502,7 @@ test("generate-changelog exits 1 when snapshots differ only in unsupported ways"
     );
     assert.equal(diffResult.status, 0);
     const diffParsed = JSON.parse(diffResult.stdout) as { unsupported: string[] };
-    assert.ok(diffParsed.unsupported.some((u) => u.includes("capped")));
+    assert.ok(diffParsed.unsupported.some((u) => u.includes("capped") && u.includes("added")));
 
     const genResult = spawnSync(
       process.execPath,
@@ -514,6 +514,112 @@ test("generate-changelog exits 1 when snapshots differ only in unsupported ways"
     assert.equal(genParsed.file, null);
     assert.equal(genParsed.changes, 0);
     assert.ok(genParsed.unsupported.length > 0);
+  } finally {
+    await client.db(database).dropDatabase();
+    await client.close();
+  }
+});
+
+test("generate-changelog exits 0 when identical snapshots have unsupported items", { skip: reachable ? false : skipReason }, async () => {
+  const database = dbName();
+  const client = await connectMongo(url);
+  const cli = join(dirname(fileURLToPath(import.meta.url)), "../src/cli.js");
+  const dir = mkdtempSync(join(tmpdir(), "bsonlog-identical-"));
+  const snap1 = join(dir, "snap1.json");
+  const outFile = join(dir, "changes.yaml");
+  try {
+    const db = client.db(database);
+    await db.createCollection("regular");
+    await db.createCollection("capped_col", { capped: true, size: 1024 });
+    await db.createCollection("myview", { viewOn: "regular", pipeline: [{ $match: {} }] });
+    await db.createCollection("events", { timeseries: { timeField: "timestamp" } });
+
+    spawnSync(process.execPath, [cli, "snapshot", "--url", url, "--database", database, "--out", snap1], { encoding: "utf8" });
+
+    const diffResult = spawnSync(
+      process.execPath,
+      [cli, "diff", "--from", snap1, "--to", snap1, "--json"],
+      { encoding: "utf8" },
+    );
+    assert.equal(diffResult.status, 0);
+    const diffParsed = JSON.parse(diffResult.stdout) as { unsupported: string[] };
+    assert.deepEqual(diffParsed.unsupported, [], "identical snapshots should have no unsupported differences");
+
+    const genResult = spawnSync(
+      process.execPath,
+      [cli, "generate-changelog", "--from", snap1, "--to", snap1, "--out", outFile],
+      { encoding: "utf8" },
+    );
+    assert.equal(genResult.status, 0, "identical snapshots should exit 0");
+    assert.ok(genResult.stdout.includes("no changes"));
+  } finally {
+    await client.db(database).dropDatabase();
+    await client.close();
+  }
+});
+
+test("generate --collection rejects internal and system collections", { skip: reachable ? false : skipReason }, async () => {
+  const database = dbName();
+  const client = await connectMongo(url);
+  const cli = join(dirname(fileURLToPath(import.meta.url)), "../src/cli.js");
+  const dir = mkdtempSync(join(tmpdir(), "bsonlog-internal-"));
+  const outFile = join(dir, "generated.yaml");
+  try {
+    const db = client.db(database);
+    await db.createCollection("regular");
+
+    const internalResult = spawnSync(
+      process.execPath,
+      [cli, "generate", "--url", url, "--database", database, "--collection", "bsonlogChangeLog", "--out", outFile, "--json"],
+      { encoding: "utf8" },
+    );
+    assert.equal(internalResult.status, 1);
+    const internalParsed = JSON.parse(internalResult.stdout) as { unsupported: string[] };
+    assert.ok(internalParsed.unsupported.some((u) => u.includes("internal BSONLog collection")));
+
+    const systemResult = spawnSync(
+      process.execPath,
+      [cli, "generate", "--url", url, "--database", database, "--collection", "system.views", "--out", outFile, "--json"],
+      { encoding: "utf8" },
+    );
+    assert.equal(systemResult.status, 1);
+    const systemParsed = JSON.parse(systemResult.stdout) as { unsupported: string[] };
+    assert.ok(systemParsed.unsupported.some((u) => u.includes("system collection")));
+  } finally {
+    await client.db(database).dropDatabase();
+    await client.close();
+  }
+});
+
+test("generate --collection on view/capped prints specific error", { skip: reachable ? false : skipReason }, async () => {
+  const database = dbName();
+  const client = await connectMongo(url);
+  const cli = join(dirname(fileURLToPath(import.meta.url)), "../src/cli.js");
+  const dir = mkdtempSync(join(tmpdir(), "bsonlog-specific-"));
+  const outFile = join(dir, "generated.yaml");
+  try {
+    const db = client.db(database);
+    await db.createCollection("regular");
+    await db.createCollection("myview", { viewOn: "regular", pipeline: [{ $match: {} }] });
+    await db.createCollection("capped_col", { capped: true, size: 1024 });
+
+    const viewResult = spawnSync(
+      process.execPath,
+      [cli, "generate", "--url", url, "--database", database, "--collection", "myview", "--out", outFile, "--json"],
+      { encoding: "utf8" },
+    );
+    assert.equal(viewResult.status, 1);
+    const viewParsed = JSON.parse(viewResult.stdout) as { unsupported: string[] };
+    assert.ok(viewParsed.unsupported.some((u) => u.includes("view") && u.includes("myview") && u.includes("not representable")));
+
+    const cappedResult = spawnSync(
+      process.execPath,
+      [cli, "generate", "--url", url, "--database", database, "--collection", "capped_col", "--out", outFile, "--json"],
+      { encoding: "utf8" },
+    );
+    assert.equal(cappedResult.status, 1);
+    const cappedParsed = JSON.parse(cappedResult.stdout) as { unsupported: string[] };
+    assert.ok(cappedParsed.unsupported.some((u) => u.includes("capped") && u.includes("capped_col") && u.includes("not representable")));
   } finally {
     await client.db(database).dropDatabase();
     await client.close();
