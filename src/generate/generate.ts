@@ -115,7 +115,8 @@ async function generateCollectionSchema(
 
   const options = isRecord(entryRecord["options"]) ? entryRecord["options"] : {};
   if (options["capped"] === true) {
-    unsupported.push(`capped collection ${name} is not fully representable`);
+    unsupported.push(`capped collection ${name} is not representable`);
+    return null;
   }
   if (options["collation"] !== undefined) {
     unsupported.push(`collation on collection ${name} is not representable`);
