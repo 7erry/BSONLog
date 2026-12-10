@@ -29,23 +29,54 @@ export interface DiffReport {
   readonly unsupported: readonly string[];
 }
 
-const CONTROL = new Set(["bsonlogChangeLog", "bsonlogLock"]);
+const CONTROL = new Set(["bsonlogChangeLog", "bsonlogLock", "bsonlogStream", "bsonlogAudit"]);
+
+function isSystemCollection(name: string): boolean {
+  return name.startsWith("system.");
+}
+
+function isTimeSeriesBuckets(name: string): boolean {
+  return name.startsWith("system.buckets.");
+}
 
 export async function captureSnapshot(db: Db): Promise<DatabaseSnapshot> {
   const listed = await db.listCollections({}, { nameOnly: false }).toArray();
   const unsupported: string[] = [];
   const collections: CollectionSnapshot[] = [];
+  const seenTimeSeries = new Set<string>();
+
   for (const entry of listed) {
     const name = typeof entry["name"] === "string" ? entry["name"] : "";
     if (name === "" || CONTROL.has(name)) {
       continue;
     }
+    if (isSystemCollection(name)) {
+      continue;
+    }
     const type = typeof entry["type"] === "string" ? entry["type"] : "collection";
+    if (type === "view") {
+      unsupported.push(`view ${name} is not representable`);
+      continue;
+    }
+    if (type === "timeseries") {
+      if (!seenTimeSeries.has(name)) {
+        seenTimeSeries.add(name);
+        unsupported.push(`time-series collection ${name} is not representable`);
+      }
+      continue;
+    }
     if (type !== "collection") {
       unsupported.push(`${type} ${name} is not representable`);
       continue;
     }
     const options = isRecord(entry["options"]) ? entry["options"] : {};
+    if (options["timeseries"] !== undefined) {
+      if (!seenTimeSeries.has(name)) {
+        seenTimeSeries.add(name);
+        unsupported.push(`time-series collection ${name} is not representable`);
+      }
+      continue;
+    }
     if (options["capped"] === true) {
       unsupported.push(`capped collection ${name} is not representable`);
       continue;

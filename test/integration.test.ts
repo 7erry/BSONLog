@@ -419,6 +419,107 @@ test("generate keeps an existing validator intact and does not add inferred vali
   }
 });
 
+test("generate and snapshot skip views, time-series, capped, and system collections", { skip: reachable ? false : skipReason }, async () => {
+  const database = dbName();
+  const client = await connectMongo(url);
+  const cli = join(dirname(fileURLToPath(import.meta.url)), "../src/cli.js");
+  const dir = mkdtempSync(join(tmpdir(), "bsonlog-special-"));
+  const outFile = join(dir, "generated.yaml");
+  const snapshotFile = join(dir, "snapshot.json");
+  try {
+    const db = client.db(database);
+    await db.createCollection("regular");
+    await db.createCollection("capped_col", { capped: true, size: 1024 });
+    await db.createCollection("events", {
+      timeseries: { timeField: "timestamp", metaField: "metadata" },
+    });
+    await db.createCollection("myview", {
+      viewOn: "regular",
+      pipeline: [{ $match: {} }],
+    });
+
+    const genResult = spawnSync(
+      process.execPath,
+      [cli, "generate", "--url", url, "--database", database, "--all", "--out", outFile, "--json"],
+      { encoding: "utf8" },
+    );
+    assert.equal(genResult.status, 0, genResult.stderr);
+    const genParsed = JSON.parse(genResult.stdout) as { collections: string[]; unsupported: string[] };
+    assert.deepEqual(genParsed.collections, ["regular"]);
+    assert.ok(genParsed.unsupported.some((u) => u.includes("view myview")));
+    assert.ok(genParsed.unsupported.some((u) => u.includes("time-series") && u.includes("events")));
+    assert.ok(genParsed.unsupported.some((u) => u.includes("capped") && u.includes("capped_col")));
+
+    const changelog = readFileSync(outFile, "utf8");
+    assert.ok(!changelog.includes("system."));
+    assert.ok(!changelog.includes("capped_col"));
+    assert.ok(!changelog.includes("myview"));
+    assert.ok(changelog.includes("regular"));
+
+    const snapResult = spawnSync(
+      process.execPath,
+      [cli, "snapshot", "--url", url, "--database", database, "--out", snapshotFile],
+      { encoding: "utf8" },
+    );
+    assert.equal(snapResult.status, 0, snapResult.stderr);
+    const snapshot = JSON.parse(readFileSync(snapshotFile, "utf8")) as {
+      collections: Array<{ name: string }>;
+      unsupported: string[];
+    };
+    const snapshotNames = snapshot.collections.map((c) => c.name);
+    assert.ok(!snapshotNames.some((n) => n.startsWith("system.")));
+    assert.ok(!snapshotNames.includes("capped_col"));
+    assert.ok(!snapshotNames.includes("myview"));
+    assert.ok(snapshotNames.includes("regular"));
+  } finally {
+    await client.db(database).dropDatabase();
+    await client.close();
+  }
+});
+
+test("generate-changelog exits 1 when snapshots differ only in unsupported ways", { skip: reachable ? false : skipReason }, async () => {
+  const database = dbName();
+  const client = await connectMongo(url);
+  const cli = join(dirname(fileURLToPath(import.meta.url)), "../src/cli.js");
+  const dir = mkdtempSync(join(tmpdir(), "bsonlog-unsupported-"));
+  const snap1 = join(dir, "snap1.json");
+  const snap2 = join(dir, "snap2.json");
+  const outFile = join(dir, "changes.yaml");
+  try {
+    const db = client.db(database);
+    await db.createCollection("regular");
+
+    spawnSync(process.execPath, [cli, "snapshot", "--url", url, "--database", database, "--out", snap1], { encoding: "utf8" });
+
+    await db.createCollection("capped_col", { capped: true, size: 1024 });
+
+    spawnSync(process.execPath, [cli, "snapshot", "--url", url, "--database", database, "--out", snap2], { encoding: "utf8" });
+
+    const diffResult = spawnSync(
+      process.execPath,
+      [cli, "diff", "--from", snap1, "--to", snap2, "--json"],
+      { encoding: "utf8" },
+    );
+    assert.equal(diffResult.status, 0);
+    const diffParsed = JSON.parse(diffResult.stdout) as { unsupported: string[] };
+    assert.ok(diffParsed.unsupported.some((u) => u.includes("capped")));
+
+    const genResult = spawnSync(
+      process.execPath,
+      [cli, "generate-changelog", "--from", snap1, "--to", snap2, "--out", outFile, "--json"],
+      { encoding: "utf8" },
+    );
+    assert.equal(genResult.status, 1, "should exit 1 when only unsupported differences");
+    const genParsed = JSON.parse(genResult.stdout) as { file: string | null; changes: number; unsupported: string[] };
+    assert.equal(genParsed.file, null);
+    assert.equal(genParsed.changes, 0);
+    assert.ok(genParsed.unsupported.length > 0);
+  } finally {
+    await client.db(database).dropDatabase();
+    await client.close();
+  }
+});
+
 function dbName(): string {
   return `bsonlog_it_${randomUUID().replaceAll("-", "")}`;
 }

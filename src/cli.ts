@@ -593,7 +593,7 @@ ${EXIT_CODE_HELP}`)
     .requiredOption("--from <file>", "Base snapshot file")
     .requiredOption("--to <file>", "Target snapshot file")
     .requiredOption("--out <file>", "Output changelog file path")
-    .option("--json", "Output JSON: { file: string, unsupported: [...] }")
+    .option("--json", "Output JSON: { file: string|null, changes: number, unsupported: [...] }")
     .addHelpText("after", `
 Examples:
   bsonlog generate-changelog --from before.json --to after.json --out changes.yaml
@@ -608,7 +608,16 @@ ${EXIT_CODE_HELP}`)
         if (opts.json === true) {
           process.stdout.write(`${JSON.stringify({ file: null, changes: 0, unsupported: report.unsupported })}\n`);
         } else {
-          process.stdout.write("no changes\n");
+          if (report.unsupported.length > 0) {
+            for (const item of report.unsupported) {
+              process.stderr.write(`warning: ${item}\n`);
+            }
+          } else {
+            process.stdout.write("no changes\n");
+          }
+        }
+        if (report.unsupported.length > 0) {
+          throw new BsonlogError("Snapshots differ only in unsupported objects", EXIT_VALIDATION);
         }
         return;
       }

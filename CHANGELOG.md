@@ -7,12 +7,13 @@
 - `history` command to list applied changesets from the ledger
 - `generate` command to create changelogs from existing database collections
   - Introspects indexes (preserving key order) and validators
-  - Warns about unsupported collection options (capped, collation, timeseries)
+  - Skips views, time-series collections, capped collections, and system.* collections with warnings
+  - Collections with collation are included with a warning (collation is not reproduced)
   - Infers JSON schema from sampled documents when no validator exists (`--sample` flag) and writes it to the `--schema-out` file
   - Supports `--collection <name>` for one collection or `--all` for entire database
   - Writes both changelog and optional schema output file
-- `--json` output flag on all commands for machine-readable output (except `watch` which streams events)
-- `generate-changelog` exits 0 with "no changes" when snapshots are identical
+- `--json` output flag on all commands for machine-readable output (except `watch` and `mcp`)
+- `generate-changelog` exits 0 when snapshots are identical, exits 1 when they differ only in unsupported ways
 - Comprehensive `--help` text with examples for every command
 - Exit code documentation in help output
 - `AGENTS.md` guide for AI agents and CI integration

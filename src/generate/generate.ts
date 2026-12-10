@@ -27,6 +27,10 @@ export interface GenerateReport {
 
 const CONTROL = new Set(["bsonlogChangeLog", "bsonlogLock", "bsonlogStream", "bsonlogAudit"]);
 
+function isSystemCollection(name: string): boolean {
+  return name.startsWith("system.");
+}
+
 export async function generateFromDatabase(
   db: Db,
   options: GenerateOptions,
@@ -35,7 +39,7 @@ export async function generateFromDatabase(
   const unsupported: string[] = [];
   const sampleSize = options.sample ?? 100;
 
-  const collections = await listTargetCollections(db, options);
+  const collections = await listTargetCollections(db, options, unsupported);
 
   for (const name of collections) {
     const schema = await generateCollectionSchema(db, name, sampleSize, unsupported);
@@ -48,16 +52,45 @@ export async function generateFromDatabase(
   return { schemas, changelog, unsupported };
 }
 
-async function listTargetCollections(db: Db, options: GenerateOptions): Promise<string[]> {
+async function listTargetCollections(db: Db, options: GenerateOptions, unsupported: string[]): Promise<string[]> {
   if (options.collection !== undefined) {
     return [options.collection];
   }
 
-  const listed = await db.listCollections({}, { nameOnly: true }).toArray();
-  return listed
-    .map((entry) => (typeof entry["name"] === "string" ? entry["name"] : ""))
-    .filter((name) => name !== "" && !CONTROL.has(name))
-    .sort();
+  const listed = await db.listCollections({}, { nameOnly: false }).toArray();
+  const result: string[] = [];
+  const seenTimeSeries = new Set<string>();
+
+  for (const entry of listed) {
+    const name = typeof entry["name"] === "string" ? entry["name"] : "";
+    if (name === "" || CONTROL.has(name) || isSystemCollection(name)) {
+      continue;
+    }
+    const entryRecord = entry as unknown as Record<string, unknown>;
+    const type = typeof entryRecord["type"] === "string" ? entryRecord["type"] : "collection";
+    if (type === "view") {
+      unsupported.push(`view ${name} is not representable`);
+      continue;
+    }
+    if (type === "timeseries") {
+      if (!seenTimeSeries.has(name)) {
+        seenTimeSeries.add(name);
+        unsupported.push(`time-series collection ${name} is not representable`);
+      }
+      continue;
+    }
+    const options = isRecord(entryRecord["options"]) ? entryRecord["options"] : {};
+    if (options["timeseries"] !== undefined) {
+      if (!seenTimeSeries.has(name)) {
+        seenTimeSeries.add(name);
+        unsupported.push(`time-series collection ${name} is not representable`);
+      }
+      continue;
+    }
+    result.push(name);
+  }
+
+  return result.sort();
 }
 
 async function generateCollectionSchema(
