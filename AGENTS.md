@@ -26,7 +26,7 @@ Always check exit codes before parsing output:
 
 ## JSON Output Mode
 
-**Always use `--json`** for machine-readable output. Every command supports it.
+**Always use `--json`** for machine-readable output. All commands support it except `watch` (which streams NDJSON events to stderr) and `mcp` (which speaks MCP protocol).
 
 ```bash
 # Validate returns structured result

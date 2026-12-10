@@ -406,7 +406,7 @@ ${EXIT_CODE_HELP}`)
     .option("--sample <n>", "Sample size for schema inference (default: 100)", "100")
     .requiredOption("--out <file>", "Output changelog file path")
     .option("--schema-out <file>", "Also write inferred schemas to this JSON file")
-    .option("--json", "Output JSON: { collections: [...], changelog: string, unsupported: [...] }")
+    .option("--json", "Output JSON: { collections: [...], changelogFile: string, unsupported: [...] }")
     .addHelpText("after", `
 Examples:
   bsonlog generate --database myapp --collection users --out changelog.yaml
@@ -527,18 +527,22 @@ ${EXIT_CODE_HELP}`)
     .description("Capture database schema to a snapshot file")
     .option("--url <uri>", "MongoDB connection string (default: MONGODB_URL env var)")
     .requiredOption("--database <name>", "Target database name")
-    .requiredOption("--out <file>", "Output snapshot file path")
-    .option("--json", "Output JSON instead of writing file")
+    .option("--out <file>", "Output snapshot file path (required unless --json)")
+    .option("--json", "Output JSON to stdout instead of writing file")
     .addHelpText("after", `
 Examples:
   bsonlog snapshot --database myapp --out snapshot.json
+  bsonlog snapshot --database myapp --json
 ${EXIT_CODE_HELP}`)
-    .action(async (opts: { url?: string; database: string; out: string; json?: boolean }) => {
+    .action(async (opts: { url?: string; database: string; out?: string; json?: boolean }) => {
+      if (opts.out === undefined && opts.json !== true) {
+        throw new BsonlogError("--out is required unless --json is specified", EXIT_USAGE);
+      }
       await withDatabase(resolveMongoUrl(opts.url), opts.database, async ({ db }) => {
         const snapshot = await captureSnapshot(db);
         if (opts.json === true) {
           process.stdout.write(serializeSnapshot(snapshot));
-        } else {
+        } else if (opts.out !== undefined) {
           writeFileSync(opts.out, serializeSnapshot(snapshot), "utf8");
           process.stdout.write(`wrote ${opts.out}\n`);
         }
@@ -601,11 +605,16 @@ ${EXIT_CODE_HELP}`)
       );
       const yaml = changelogYaml(report);
       if (yaml === "") {
-        throw new BsonlogError("No representable changes between snapshots", EXIT_VALIDATION);
+        if (opts.json === true) {
+          process.stdout.write(`${JSON.stringify({ file: null, changes: 0, unsupported: report.unsupported })}\n`);
+        } else {
+          process.stdout.write("no changes\n");
+        }
+        return;
       }
       writeFileSync(opts.out, yaml, "utf8");
       if (opts.json === true) {
-        process.stdout.write(`${JSON.stringify({ file: opts.out, unsupported: report.unsupported })}\n`);
+        process.stdout.write(`${JSON.stringify({ file: opts.out, changes: report.changes.length, unsupported: report.unsupported })}\n`);
       } else {
         process.stdout.write(`wrote ${opts.out}\n`);
         for (const item of report.unsupported) {
