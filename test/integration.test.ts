@@ -311,6 +311,65 @@ test("update --json prints a result object", { skip: reachable ? false : skipRea
   assert.ok(typeof parsed === "object" && parsed !== null && "results" in parsed);
 });
 
+test("history lists applied changesets", { skip: reachable ? false : skipReason }, async () => {
+  const database = dbName();
+  const file = writeChangelog(fixture);
+  const client = await connectMongo(url);
+  const cli = join(dirname(fileURLToPath(import.meta.url)), "../src/cli.js");
+  try {
+    await runUpdate({ changelogPath: file, url, database, dryRun: false });
+    const result = spawnSync(
+      process.execPath,
+      [cli, "history", "--url", url, "--database", database, "--json"],
+      { encoding: "utf8" },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const parsed = JSON.parse(result.stdout) as { entries: Array<{ changeSetId: string }> };
+    assert.equal(parsed.entries.length, 1);
+    assert.equal(parsed.entries[0]?.changeSetId, "001-users");
+  } finally {
+    await client.db(database).dropDatabase();
+    await client.close();
+  }
+});
+
+test("generate creates changelog from existing collection", { skip: reachable ? false : skipReason }, async () => {
+  const database = dbName();
+  const client = await connectMongo(url);
+  const cli = join(dirname(fileURLToPath(import.meta.url)), "../src/cli.js");
+  const dir = mkdtempSync(join(tmpdir(), "bsonlog-gen-"));
+  const outFile = join(dir, "generated.yaml");
+  try {
+    const db = client.db(database);
+    await db.createCollection("products");
+    await db.collection("products").createIndex({ sku: 1 }, { unique: true, name: "products_sku_unique" });
+    await db.collection("products").createIndex({ category: 1, price: -1 }, { name: "products_category_price" });
+    await db.collection("products").insertOne({ sku: "ABC123", category: "electronics", price: 99.99 });
+
+    const result = spawnSync(
+      process.execPath,
+      [cli, "generate", "--url", url, "--database", database, "--collection", "products", "--out", outFile, "--json"],
+      { encoding: "utf8" },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const parsed = JSON.parse(result.stdout) as { collections: string[]; changelogFile: string };
+    assert.deepEqual(parsed.collections, ["products"]);
+    assert.equal(parsed.changelogFile, outFile);
+
+    const validateResult = spawnSync(
+      process.execPath,
+      [cli, "validate", "--changelog", outFile, "--json"],
+      { encoding: "utf8" },
+    );
+    assert.equal(validateResult.status, 0, validateResult.stderr);
+    const validateParsed = JSON.parse(validateResult.stdout) as { valid: boolean };
+    assert.equal(validateParsed.valid, true);
+  } finally {
+    await client.db(database).dropDatabase();
+    await client.close();
+  }
+});
+
 function dbName(): string {
   return `bsonlog_it_${randomUUID().replaceAll("-", "")}`;
 }

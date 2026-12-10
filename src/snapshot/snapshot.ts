@@ -71,7 +71,6 @@ export function normalizeSnapshot(snapshot: DatabaseSnapshot): DatabaseSnapshot 
       ...collection,
       validator: collection.validator === null ? null : asObject(canonicalJson(collection.validator)),
       indexes: [...collection.indexes]
-        .map((index) => ({ ...index, keys: sortNumbers(index.keys) }))
         .sort((left, right) => left.name.localeCompare(right.name)),
     }))
     .sort((left, right) => left.name.localeCompare(right.name));
@@ -375,18 +374,7 @@ function indexKeys(doc: Document): Record<string, number> {
       keys[field] = direction;
     }
   }
-  return sortNumbers(keys);
-}
-
-function sortNumbers(keys: Readonly<Record<string, number>>): Record<string, number> {
-  const sorted: Record<string, number> = {};
-  for (const field of Object.keys(keys).sort()) {
-    const direction = keys[field];
-    if (direction !== undefined) {
-      sorted[field] = direction;
-    }
-  }
-  return sorted;
+  return keys;
 }
 
 function jsonObjectOrNull(value: unknown): JsonObject | null {

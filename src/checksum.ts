@@ -6,13 +6,17 @@ export function canonicalJson(value: unknown): string {
   return JSON.stringify(sortKeys(value));
 }
 
+export function canonicalJsonPreserveKeyOrder(value: unknown): string {
+  return JSON.stringify(sortKeysExceptArrays(value));
+}
+
 export function changesetChecksum(changeSet: ChangeSet): string {
   const payload = {
     id: changeSet.id,
     author: changeSet.author,
     changes: changeSet.changes.map(changeForChecksum),
   };
-  return createHash("sha256").update(canonicalJson(payload)).digest("hex");
+  return createHash("sha256").update(canonicalJsonPreserveKeyOrder(payload)).digest("hex");
 }
 
 function changeForChecksum(change: Change): unknown {
@@ -23,7 +27,7 @@ function changeForChecksum(change: Change): unknown {
       return {
         type: change.type,
         collectionName: change.collectionName,
-        keys: change.keys,
+        keys: keysToOrderedArray(change.keys),
         options: change.options,
       };
     case "dropCollection":
@@ -98,4 +102,23 @@ function sortKeys(value: unknown): unknown {
     return sorted;
   }
   return value;
+}
+
+function sortKeysExceptArrays(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(sortKeysExceptArrays);
+  }
+  if (value !== null && typeof value === "object") {
+    const source = value as Record<string, unknown>;
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(source).sort()) {
+      sorted[key] = sortKeysExceptArrays(source[key]);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+function keysToOrderedArray(keys: Readonly<Record<string, 1 | -1>>): ReadonlyArray<readonly [string, number]> {
+  return Object.entries(keys);
 }

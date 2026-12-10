@@ -18,7 +18,7 @@ test("bsonlog_validate accepts the fixture changelog over stdio", async () => {
     command: "node",
     args: [cli, "mcp"],
   });
-  const client = new Client({ name: "bsonlog-test", version: "1.1.1" });
+  const client = new Client({ name: "bsonlog-test", version: "1.2.0" });
   await client.connect(transport);
   try {
     const result = await client.callTool({

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -125,4 +126,71 @@ test("redacts URI userinfo and a repeated password", () => {
   assert.match(redacted, /mongodb:\/\/\*\*\*@127\.0\.0\.1:27017\/admin/);
   const text = redactText(`failed ${url} password s3cret-bsonlog-pw`);
   assert.equal(text.includes("s3cret-bsonlog-pw"), false);
+});
+
+test("validate --json returns structured output", () => {
+  const cli = join(dirname(fileURLToPath(import.meta.url)), "../src/cli.js");
+  const result = spawnSync(
+    process.execPath,
+    [cli, "validate", "--changelog", fixture, "--json"],
+    { encoding: "utf8" },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const parsed = JSON.parse(result.stdout) as { valid: boolean; changesets: number };
+  assert.equal(parsed.valid, true);
+  assert.equal(parsed.changesets, 1);
+});
+
+test("compound index key order affects checksum", () => {
+  const userIdFirst = `databaseChangeLog:
+  - changeSet:
+      id: "001-compound"
+      author: "platform"
+      changes:
+        - createIndex:
+            collectionName: events
+            keys:
+              userId: 1
+              createdAt: -1
+            options:
+              name: events_user_created
+              unique: false
+`;
+  const createdAtFirst = `databaseChangeLog:
+  - changeSet:
+      id: "001-compound"
+      author: "platform"
+      changes:
+        - createIndex:
+            collectionName: events
+            keys:
+              createdAt: -1
+              userId: 1
+            options:
+              name: events_user_created
+              unique: false
+`;
+  const singleKey = `databaseChangeLog:
+  - changeSet:
+      id: "002-single"
+      author: "platform"
+      changes:
+        - createIndex:
+            collectionName: events
+            keys:
+              userId: 1
+            options:
+              name: events_user
+              unique: false
+`;
+  const left = parseChangelogText(userIdFirst, "a.yaml")[0];
+  const right = parseChangelogText(createdAtFirst, "b.yaml")[0];
+  const single = parseChangelogText(singleKey, "c.yaml")[0];
+  assert.ok(left && right && single);
+  assert.notEqual(
+    changesetChecksum(left),
+    changesetChecksum(right),
+    "different key order should produce different checksums",
+  );
+  assert.equal(changesetChecksum(single).length, 64, "single-key index checksum should be valid");
 });

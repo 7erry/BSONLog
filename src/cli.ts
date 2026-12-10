@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { readFileSync, writeFileSync } from "node:fs";
 import { Command, CommanderError } from "commander";
-import { BsonlogError, EXIT_USAGE, EXIT_VALIDATION } from "./errors.js";
+import { BsonlogError, EXIT_LOCK, EXIT_USAGE, EXIT_VALIDATION } from "./errors.js";
 import { runClearChecksums, runMarkRan, runRollback, runTag } from "./execute/admin.js";
 import { runUpdate } from "./execute/update.js";
 import { runWatch } from "./execute/watch.js";
+import { generateFromDatabase } from "./generate/generate.js";
 import { log } from "./log.js";
 import { readLedger } from "./mongo/ledger.js";
 import { withDatabase } from "./mongo/client.js";
@@ -22,61 +23,22 @@ import { buildPlan } from "./plan/plan.js";
 import { startMcp } from "./mcp.js";
 import { redactText } from "./redact.js";
 
-interface ValidateOpts {
-  changelog: string;
-  url?: string;
-  database?: string;
-  parameter?: string[];
-}
+const VERSION = "1.2.0";
 
-interface StatusOpts {
-  changelog: string;
-  url?: string;
-  database: string;
-  json?: boolean;
-  parameter?: string[];
-  contexts?: string;
-  labels?: string;
-}
-
-interface UpdateOpts {
-  changelog: string;
-  url?: string;
-  database: string;
-  dryRun?: boolean;
-  allowDestructive?: boolean;
-  naming?: string;
-  policySeverity?: string;
-  parameter?: string[];
-  contexts?: string;
-  labels?: string;
-  count?: string;
-  json?: boolean;
-}
-
-interface HistoryOpts {
-  url?: string;
-  database: string;
-  json?: boolean;
-}
-
-interface MaintenanceOpts {
-  changelog: string;
-  url?: string;
-  database: string;
-  parameter?: string[];
-  count?: string;
-  tag?: string;
-  changeset?: string;
-  json?: boolean;
-  allowDestructive?: boolean;
-}
+const EXIT_CODE_HELP = `
+Exit Codes:
+  0  Success
+  1  Validation or migration error
+  2  Lock not acquired (another process holds it)
+  3  Usage error (invalid arguments)
+`;
 
 async function main(): Promise<void> {
   const program = new Command();
   program
     .name("bsonlog")
-    .description("Apply changelogs to MongoDB")
+    .description("MongoDB schema changelog tool with ledger tracking, checksums, and lease locking")
+    .version(VERSION)
     .exitOverride()
     .configureOutput({
       writeErr: () => undefined,
@@ -87,25 +49,59 @@ async function main(): Promise<void> {
 
   program
     .command("validate")
-    .requiredOption("--changelog <file>", "changelog file")
-    .option("--url <uri>", "accepted and unused")
-    .option("--database <name>", "accepted and unused")
-    .option("--parameter <pair...>", "name=value substitution")
-    .action(async (opts: ValidateOpts) => {
-      const changeSets = parseChangelog(opts.changelog, { parameters: parameters(opts.parameter) });
-      process.stdout.write(`valid ${String(changeSets.length)} changesets\n`);
+    .description("Validate a changelog file without connecting to MongoDB")
+    .requiredOption("--changelog <file>", "Path to changelog file (YAML, JSON, or XML)")
+    .option("--url <uri>", "Accepted but unused (for command shape consistency)")
+    .option("--database <name>", "Accepted but unused")
+    .option("--parameter <pair...>", "Variable substitution as name=value")
+    .option("--json", "Output JSON: { valid: boolean, changesets: number, errors?: string[] }")
+    .addHelpText("after", `
+Examples:
+  bsonlog validate --changelog changelog.yaml
+  bsonlog validate --changelog changelog.yaml --parameter env=prod --json
+${EXIT_CODE_HELP}`)
+    .action(async (opts: { changelog: string; parameter?: string[]; json?: boolean }) => {
+      try {
+        const changeSets = parseChangelog(opts.changelog, { parameters: parameters(opts.parameter) });
+        if (opts.json === true) {
+          process.stdout.write(`${JSON.stringify({ valid: true, changesets: changeSets.length })}\n`);
+        } else {
+          process.stdout.write(`valid ${String(changeSets.length)} changesets\n`);
+        }
+      } catch (error) {
+        if (opts.json === true) {
+          const message = error instanceof Error ? error.message : String(error);
+          process.stdout.write(`${JSON.stringify({ valid: false, changesets: 0, errors: [message] })}\n`);
+          process.exit(EXIT_VALIDATION);
+        }
+        throw error;
+      }
     });
 
   program
     .command("status")
-    .requiredOption("--changelog <file>", "changelog file")
-    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
-    .requiredOption("--database <name>", "target database")
-    .option("--json", "print JSON on stdout")
-    .option("--parameter <pair...>", "name=value substitution")
-    .option("--contexts <list>", "comma-separated contexts")
-    .option("--labels <list>", "comma-separated labels")
-    .action(async (opts: StatusOpts) => {
+    .description("Compare changelog with applied changesets in the database")
+    .requiredOption("--changelog <file>", "Path to changelog file")
+    .option("--url <uri>", "MongoDB connection string (default: MONGODB_URL env var)")
+    .requiredOption("--database <name>", "Target database name")
+    .option("--json", "Output JSON: { server: {...}, changeSets: [...] }")
+    .option("--parameter <pair...>", "Variable substitution as name=value")
+    .option("--contexts <list>", "Comma-separated context filter")
+    .option("--labels <list>", "Comma-separated label filter")
+    .addHelpText("after", `
+Examples:
+  bsonlog status --changelog changelog.yaml --database myapp
+  bsonlog status --changelog changelog.yaml --database myapp --json
+${EXIT_CODE_HELP}`)
+    .action(async (opts: {
+      changelog: string;
+      url?: string;
+      database: string;
+      json?: boolean;
+      parameter?: string[];
+      contexts?: string;
+      labels?: string;
+    }) => {
       const changeSets = parseChangelog(opts.changelog, { parameters: parameters(opts.parameter) });
       await withDatabase(resolveMongoUrl(opts.url), opts.database, async ({ db, server }) => {
         const plan = buildPlan(changeSets, await readLedger(db), filterOf(opts.contexts, opts.labels));
@@ -125,91 +121,231 @@ async function main(): Promise<void> {
         }
         const mismatch = rows.find((row) => row.action === "checksum-mismatch");
         if (mismatch !== undefined) {
-          throw new BsonlogError(`checksum mismatch for changeset ${mismatch.id}`, EXIT_VALIDATION);
+          throw new BsonlogError(
+            `Checksum mismatch for changeset "${mismatch.id}". The changelog file changed after it was applied. Run "bsonlog clear-checksums" to accept the new version, or restore the original file.`,
+            EXIT_VALIDATION,
+          );
         }
       });
     });
 
   program
     .command("update")
-    .requiredOption("--changelog <file>", "changelog file")
-    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
-    .requiredOption("--database <name>", "target database")
-    .option("--dry-run", "read only; do not lock or write")
-    .option("--json", "print JSON on stdout")
-    .option("--parameter <pair...>", "name=value substitution")
-    .option("--contexts <list>", "comma-separated contexts")
-    .option("--labels <list>", "comma-separated labels")
-    .option("--allow-destructive", "allow drop, rename, validator, update, and delete changes")
-    .option("--naming <pattern>", "regular expression for collection names")
-    .option("--policy-severity <level>", "warn or fail", "fail")
-    .action(async (opts: UpdateOpts) => {
+    .description("Apply pending changesets to the database")
+    .requiredOption("--changelog <file>", "Path to changelog file")
+    .option("--url <uri>", "MongoDB connection string (default: MONGODB_URL env var)")
+    .requiredOption("--database <name>", "Target database name")
+    .option("--dry-run", "Preview changes without writing (no lock acquired)")
+    .option("--json", "Output JSON: { results: [...], checks: [...] }")
+    .option("--parameter <pair...>", "Variable substitution as name=value")
+    .option("--contexts <list>", "Comma-separated context filter")
+    .option("--labels <list>", "Comma-separated label filter")
+    .option("--allow-destructive", "Allow drop, rename, validator, update, and delete changes")
+    .option("--naming <pattern>", "Regex pattern for allowed collection names")
+    .option("--policy-severity <level>", "Policy violation handling: warn or fail", "fail")
+    .addHelpText("after", `
+Examples:
+  bsonlog update --changelog changelog.yaml --database myapp --dry-run
+  bsonlog update --changelog changelog.yaml --database myapp
+  bsonlog update --changelog changelog.yaml --database myapp --json
+${EXIT_CODE_HELP}`)
+    .action(async (opts: {
+      changelog: string;
+      url?: string;
+      database: string;
+      dryRun?: boolean;
+      json?: boolean;
+      parameter?: string[];
+      contexts?: string;
+      labels?: string;
+      allowDestructive?: boolean;
+      naming?: string;
+      policySeverity?: string;
+    }) => {
       await printUpdate(opts, undefined);
     });
 
   program
     .command("update-count")
-    .requiredOption("--changelog <file>", "changelog file")
-    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
-    .requiredOption("--database <name>", "target database")
-    .requiredOption("--count <n>", "maximum pending changesets to apply")
-    .option("--json", "print JSON on stdout")
-    .option("--parameter <pair...>", "name=value substitution")
-    .option("--contexts <list>", "comma-separated contexts")
-    .option("--labels <list>", "comma-separated labels")
-    .action(async (opts: UpdateOpts) => {
-      await printUpdate(opts, positiveInt(opts.count, "count"));
+    .description("Apply up to N pending changesets")
+    .requiredOption("--changelog <file>", "Path to changelog file")
+    .option("--url <uri>", "MongoDB connection string (default: MONGODB_URL env var)")
+    .requiredOption("--database <name>", "Target database name")
+    .requiredOption("--count <n>", "Maximum number of changesets to apply")
+    .option("--json", "Output JSON")
+    .option("--parameter <pair...>", "Variable substitution as name=value")
+    .option("--contexts <list>", "Comma-separated context filter")
+    .option("--labels <list>", "Comma-separated label filter")
+    .addHelpText("after", `
+Examples:
+  bsonlog update-count --changelog changelog.yaml --database myapp --count 1
+${EXIT_CODE_HELP}`)
+    .action(async (opts: {
+      changelog: string;
+      url?: string;
+      database: string;
+      count: string;
+      json?: boolean;
+      parameter?: string[];
+      contexts?: string;
+      labels?: string;
+    }) => {
+      await printUpdate({ ...opts, dryRun: false }, positiveInt(opts.count, "count"));
     });
 
   program
     .command("rollback")
-    .requiredOption("--changelog <file>", "changelog file")
-    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
-    .requiredOption("--database <name>", "target database")
-    .requiredOption("--tag <name>", "roll back changesets applied after this tag")
-    .option("--json", "print JSON on stdout")
-    .option("--parameter <pair...>", "name=value substitution")
-    .option("--allow-destructive", "allow destructive rollback changes")
-    .action(async (opts: MaintenanceOpts) => {
-      if (opts.tag === undefined) {
-        throw new BsonlogError("tag requires a name", EXIT_USAGE);
-      }
+    .description("Roll back changesets applied after a tag")
+    .requiredOption("--changelog <file>", "Path to changelog file")
+    .option("--url <uri>", "MongoDB connection string (default: MONGODB_URL env var)")
+    .requiredOption("--database <name>", "Target database name")
+    .requiredOption("--tag <name>", "Roll back to this tag")
+    .option("--json", "Output JSON")
+    .option("--parameter <pair...>", "Variable substitution as name=value")
+    .option("--allow-destructive", "Allow destructive rollback changes")
+    .addHelpText("after", `
+Examples:
+  bsonlog rollback --changelog changelog.yaml --database myapp --tag v1.0
+${EXIT_CODE_HELP}`)
+    .action(async (opts: {
+      changelog: string;
+      url?: string;
+      database: string;
+      tag: string;
+      json?: boolean;
+      parameter?: string[];
+      allowDestructive?: boolean;
+    }) => {
       await printRollback(opts, { tag: opts.tag });
     });
 
   program
     .command("rollback-count")
-    .requiredOption("--changelog <file>", "changelog file")
-    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
-    .requiredOption("--database <name>", "target database")
-    .requiredOption("--count <n>", "number of changesets to roll back")
-    .option("--json", "print JSON on stdout")
-    .option("--parameter <pair...>", "name=value substitution")
-    .option("--allow-destructive", "allow destructive rollback changes")
-    .action(async (opts: MaintenanceOpts) => {
+    .description("Roll back the N most recently applied changesets")
+    .requiredOption("--changelog <file>", "Path to changelog file")
+    .option("--url <uri>", "MongoDB connection string (default: MONGODB_URL env var)")
+    .requiredOption("--database <name>", "Target database name")
+    .requiredOption("--count <n>", "Number of changesets to roll back")
+    .option("--json", "Output JSON")
+    .option("--parameter <pair...>", "Variable substitution as name=value")
+    .option("--allow-destructive", "Allow destructive rollback changes")
+    .addHelpText("after", `
+Examples:
+  bsonlog rollback-count --changelog changelog.yaml --database myapp --count 2
+${EXIT_CODE_HELP}`)
+    .action(async (opts: {
+      changelog: string;
+      url?: string;
+      database: string;
+      count: string;
+      json?: boolean;
+      parameter?: string[];
+      allowDestructive?: boolean;
+    }) => {
       await printRollback(opts, { count: positiveInt(opts.count, "count") });
     });
 
   program
     .command("rollback-one")
-    .requiredOption("--changelog <file>", "changelog file")
-    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
-    .requiredOption("--database <name>", "target database")
-    .option("--parameter <pair...>", "name=value substitution")
-    .option("--json", "print JSON on stdout")
-    .option("--allow-destructive", "allow destructive rollback changes")
-    .action(async (opts: MaintenanceOpts) => {
+    .description("Roll back the most recently applied changeset")
+    .requiredOption("--changelog <file>", "Path to changelog file")
+    .option("--url <uri>", "MongoDB connection string (default: MONGODB_URL env var)")
+    .requiredOption("--database <name>", "Target database name")
+    .option("--json", "Output JSON")
+    .option("--parameter <pair...>", "Variable substitution as name=value")
+    .option("--allow-destructive", "Allow destructive rollback changes")
+    .addHelpText("after", `
+Examples:
+  bsonlog rollback-one --changelog changelog.yaml --database myapp
+${EXIT_CODE_HELP}`)
+    .action(async (opts: {
+      changelog: string;
+      url?: string;
+      database: string;
+      json?: boolean;
+      parameter?: string[];
+      allowDestructive?: boolean;
+    }) => {
       await printRollback(opts, { count: 1 });
     });
 
   program
+    .command("history")
+    .description("List applied changesets from the ledger")
+    .option("--url <uri>", "MongoDB connection string (default: MONGODB_URL env var)")
+    .requiredOption("--database <name>", "Target database name")
+    .option("--json", "Output JSON: { entries: [...] }")
+    .addHelpText("after", `
+Examples:
+  bsonlog history --database myapp
+  bsonlog history --database myapp --json
+${EXIT_CODE_HELP}`)
+    .action(async (opts: { url?: string; database: string; json?: boolean }) => {
+      await withDatabase(resolveMongoUrl(opts.url), opts.database, async ({ db }) => {
+        const rows = await readLedger(db);
+        if (opts.json === true) {
+          process.stdout.write(`${JSON.stringify({ entries: rows })}\n`);
+        } else {
+          for (const row of rows) {
+            process.stdout.write(
+              `${row.changeSetId} ${row.author} ${row.outcome} ${row.executedAt.toISOString()}\n`,
+            );
+          }
+          if (rows.length === 0) {
+            process.stdout.write("no history\n");
+          }
+        }
+      });
+    });
+
+  program
+    .command("tag")
+    .description("Create a tag at the current state for rollback reference")
+    .option("--url <uri>", "MongoDB connection string (default: MONGODB_URL env var)")
+    .requiredOption("--database <name>", "Target database name")
+    .requiredOption("--tag <name>", "Tag name")
+    .option("--json", "Output JSON: { tag: string }")
+    .addHelpText("after", `
+Examples:
+  bsonlog tag --database myapp --tag v1.0
+  bsonlog tag --database myapp --tag pre-migration --json
+${EXIT_CODE_HELP}`)
+    .action(async (opts: { url?: string; database: string; tag: string; json?: boolean }) => {
+      const tag = await runTag({
+        changelogPath: "",
+        url: resolveMongoUrl(opts.url),
+        database: opts.database,
+        tag: opts.tag,
+      });
+      if (opts.json === true) {
+        process.stdout.write(`${JSON.stringify({ tag })}\n`);
+      } else {
+        process.stdout.write(`tagged ${tag}\n`);
+      }
+    });
+
+  program
     .command("mark-ran")
-    .requiredOption("--changelog <file>", "changelog file")
-    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
-    .requiredOption("--database <name>", "target database")
-    .option("--changeset <id>", "mark one changeset")
-    .option("--parameter <pair...>", "name=value substitution")
-    .action(async (opts: MaintenanceOpts) => {
+    .description("Mark changesets as applied without running them")
+    .requiredOption("--changelog <file>", "Path to changelog file")
+    .option("--url <uri>", "MongoDB connection string (default: MONGODB_URL env var)")
+    .requiredOption("--database <name>", "Target database name")
+    .option("--changeset <id>", "Mark only this changeset (default: all pending)")
+    .option("--parameter <pair...>", "Variable substitution as name=value")
+    .option("--json", "Output JSON: { marked: string[] }")
+    .addHelpText("after", `
+Examples:
+  bsonlog mark-ran --changelog changelog.yaml --database myapp
+  bsonlog mark-ran --changelog changelog.yaml --database myapp --changeset 001-users
+${EXIT_CODE_HELP}`)
+    .action(async (opts: {
+      changelog: string;
+      url?: string;
+      database: string;
+      changeset?: string;
+      parameter?: string[];
+      json?: boolean;
+    }) => {
       const ids = await runMarkRan({
         changelogPath: opts.changelog,
         url: resolveMongoUrl(opts.url),
@@ -217,38 +353,148 @@ async function main(): Promise<void> {
         parameters: parameters(opts.parameter),
         ...(opts.changeset !== undefined ? { changeSetId: opts.changeset } : {}),
       });
-      for (const id of ids) {
-        process.stdout.write(`marked ${id}\n`);
+      if (opts.json === true) {
+        process.stdout.write(`${JSON.stringify({ marked: ids })}\n`);
+      } else {
+        for (const id of ids) {
+          process.stdout.write(`marked ${id}\n`);
+        }
       }
     });
 
   program
     .command("clear-checksums")
-    .requiredOption("--changelog <file>", "changelog file")
-    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
-    .requiredOption("--database <name>", "target database")
-    .option("--parameter <pair...>", "name=value substitution")
-    .action(async (opts: MaintenanceOpts) => {
+    .description("Update stored checksums to match the current changelog file")
+    .requiredOption("--changelog <file>", "Path to changelog file")
+    .option("--url <uri>", "MongoDB connection string (default: MONGODB_URL env var)")
+    .requiredOption("--database <name>", "Target database name")
+    .option("--parameter <pair...>", "Variable substitution as name=value")
+    .option("--json", "Output JSON: { cleared: string[] }")
+    .addHelpText("after", `
+Examples:
+  bsonlog clear-checksums --changelog changelog.yaml --database myapp
+${EXIT_CODE_HELP}`)
+    .action(async (opts: {
+      changelog: string;
+      url?: string;
+      database: string;
+      parameter?: string[];
+      json?: boolean;
+    }) => {
       const ids = await runClearChecksums({
         changelogPath: opts.changelog,
         url: resolveMongoUrl(opts.url),
         database: opts.database,
         parameters: parameters(opts.parameter),
       });
-      for (const id of ids) {
-        process.stdout.write(`cleared ${id}\n`);
+      if (opts.json === true) {
+        process.stdout.write(`${JSON.stringify({ cleared: ids })}\n`);
+      } else {
+        for (const id of ids) {
+          process.stdout.write(`cleared ${id}\n`);
+        }
       }
     });
 
   program
+    .command("generate")
+    .description("Generate a changelog from existing database collections")
+    .option("--url <uri>", "MongoDB connection string (default: MONGODB_URL env var)")
+    .requiredOption("--database <name>", "Source database name")
+    .option("--collection <name>", "Generate for one collection")
+    .option("--all", "Generate for all collections")
+    .option("--sample <n>", "Sample size for schema inference (default: 100)", "100")
+    .requiredOption("--out <file>", "Output changelog file path")
+    .option("--schema-out <file>", "Also write inferred schemas to this JSON file")
+    .option("--json", "Output JSON: { collections: [...], changelog: string, unsupported: [...] }")
+    .addHelpText("after", `
+Examples:
+  bsonlog generate --database myapp --collection users --out changelog.yaml
+  bsonlog generate --database myapp --all --out changelog.yaml --schema-out schemas.json
+  bsonlog generate --database myapp --all --sample 500 --out changelog.yaml --json
+
+This command introspects existing collections and generates a changelog that can
+recreate them. It captures:
+  - Collection creation
+  - Indexes (preserving key order for compound indexes)
+  - Validators/JSON schemas (or infers schema from sampled documents)
+${EXIT_CODE_HELP}`)
+    .action(async (opts: {
+      url?: string;
+      database: string;
+      collection?: string;
+      all?: boolean;
+      sample?: string;
+      out: string;
+      schemaOut?: string;
+      json?: boolean;
+    }) => {
+      if (opts.collection === undefined && opts.all !== true) {
+        throw new BsonlogError(
+          "Specify --collection <name> for one collection, or --all for all collections",
+          EXIT_USAGE,
+        );
+      }
+      const sampleSize = positiveInt(opts.sample ?? "100", "sample");
+      await withDatabase(resolveMongoUrl(opts.url), opts.database, async ({ db }) => {
+        const report = await generateFromDatabase(db, {
+          collection: opts.collection,
+          all: opts.all,
+          sample: sampleSize,
+        });
+
+        if (report.changelog === "") {
+          throw new BsonlogError("No collections found to generate changelog from", EXIT_VALIDATION);
+        }
+
+        writeFileSync(opts.out, report.changelog, "utf8");
+
+        if (opts.schemaOut !== undefined) {
+          writeFileSync(opts.schemaOut, JSON.stringify(report.schemas, null, 2), "utf8");
+        }
+
+        if (opts.json === true) {
+          process.stdout.write(`${JSON.stringify({
+            collections: report.schemas.map((s) => s.collection),
+            changelogFile: opts.out,
+            schemaFile: opts.schemaOut ?? null,
+            unsupported: report.unsupported,
+          })}\n`);
+        } else {
+          process.stdout.write(`wrote ${opts.out}\n`);
+          if (opts.schemaOut !== undefined) {
+            process.stdout.write(`wrote ${opts.schemaOut}\n`);
+          }
+          for (const item of report.unsupported) {
+            process.stderr.write(`warning: ${item}\n`);
+          }
+          process.stdout.write(`generated ${String(report.schemas.length)} collection(s)\n`);
+        }
+      });
+    });
+
+  program
     .command("policy")
-    .requiredOption("--changelog <file>", "changelog file")
-    .option("--parameter <pair...>", "name=value substitution")
-    .option("--allow-destructive", "allow destructive changes")
-    .option("--naming <pattern>", "regular expression for collection names")
+    .description("Check changelog against policy rules")
+    .requiredOption("--changelog <file>", "Path to changelog file")
+    .option("--parameter <pair...>", "Variable substitution as name=value")
+    .option("--allow-destructive", "Allow destructive changes")
+    .option("--naming <pattern>", "Regex pattern for allowed collection names")
     .option("--policy-severity <level>", "warn or fail", "fail")
-    .option("--json", "print JSON on stdout")
-    .action((opts: { changelog: string; parameter?: string[]; allowDestructive?: boolean; naming?: string; policySeverity?: string; json?: boolean }) => {
+    .option("--json", "Output JSON: { violations: [...] }")
+    .addHelpText("after", `
+Examples:
+  bsonlog policy --changelog changelog.yaml
+  bsonlog policy --changelog changelog.yaml --naming "^[a-z]+$" --json
+${EXIT_CODE_HELP}`)
+    .action((opts: {
+      changelog: string;
+      parameter?: string[];
+      allowDestructive?: boolean;
+      naming?: string;
+      policySeverity?: string;
+      json?: boolean;
+    }) => {
       const changeSets = parseChangelog(opts.changelog, { parameters: parameters(opts.parameter) });
       const severity = severityOf(opts.policySeverity).policySeverity ?? "fail";
       const violations = evaluatePolicy(changeSets, {
@@ -267,20 +513,124 @@ async function main(): Promise<void> {
         }
       }
       if (severity === "fail" && violations.length > 0) {
-        throw new BsonlogError(violations.map((violation) => violation.message).join("; "), EXIT_VALIDATION);
+        throw new BsonlogError(
+          `Policy violations: ${violations.map((v) => v.message).join("; ")}`,
+          EXIT_VALIDATION,
+        );
+      }
+    });
+
+  program
+    .command("snapshot")
+    .description("Capture database schema to a snapshot file")
+    .option("--url <uri>", "MongoDB connection string (default: MONGODB_URL env var)")
+    .requiredOption("--database <name>", "Target database name")
+    .requiredOption("--out <file>", "Output snapshot file path")
+    .option("--json", "Output JSON instead of writing file")
+    .addHelpText("after", `
+Examples:
+  bsonlog snapshot --database myapp --out snapshot.json
+${EXIT_CODE_HELP}`)
+    .action(async (opts: { url?: string; database: string; out: string; json?: boolean }) => {
+      await withDatabase(resolveMongoUrl(opts.url), opts.database, async ({ db }) => {
+        const snapshot = await captureSnapshot(db);
+        if (opts.json === true) {
+          process.stdout.write(serializeSnapshot(snapshot));
+        } else {
+          writeFileSync(opts.out, serializeSnapshot(snapshot), "utf8");
+          process.stdout.write(`wrote ${opts.out}\n`);
+        }
+      });
+    });
+
+  program
+    .command("diff")
+    .description("Compare two snapshot files")
+    .requiredOption("--from <file>", "Base snapshot file")
+    .requiredOption("--to <file>", "Target snapshot file")
+    .option("--json", "Output JSON: { changes: [...], unsupported: [...] }")
+    .addHelpText("after", `
+Examples:
+  bsonlog diff --from before.json --to after.json
+  bsonlog diff --from before.json --to after.json --json
+${EXIT_CODE_HELP}`)
+    .action((opts: { from: string; to: string; json?: boolean }) => {
+      const report = diffSnapshots(
+        parseSnapshot(readFileSync(opts.from, "utf8")),
+        parseSnapshot(readFileSync(opts.to, "utf8")),
+      );
+      printDiff(report, opts.json === true);
+    });
+
+  program
+    .command("drift")
+    .description("Compare live database with a snapshot file")
+    .option("--url <uri>", "MongoDB connection string (default: MONGODB_URL env var)")
+    .requiredOption("--database <name>", "Target database name")
+    .requiredOption("--snapshot <file>", "Snapshot file to compare against")
+    .option("--json", "Output JSON: { changes: [...], unsupported: [...] }")
+    .addHelpText("after", `
+Examples:
+  bsonlog drift --database myapp --snapshot expected.json
+  bsonlog drift --database myapp --snapshot expected.json --json
+${EXIT_CODE_HELP}`)
+    .action(async (opts: { url?: string; database: string; snapshot: string; json?: boolean }) => {
+      const target = parseSnapshot(readFileSync(opts.snapshot, "utf8"));
+      await withDatabase(resolveMongoUrl(opts.url), opts.database, async ({ db }) => {
+        printDiff(diffSnapshots(await captureSnapshot(db), target), opts.json === true);
+      });
+    });
+
+  program
+    .command("generate-changelog")
+    .description("Generate a changelog from snapshot differences")
+    .requiredOption("--from <file>", "Base snapshot file")
+    .requiredOption("--to <file>", "Target snapshot file")
+    .requiredOption("--out <file>", "Output changelog file path")
+    .option("--json", "Output JSON: { file: string, unsupported: [...] }")
+    .addHelpText("after", `
+Examples:
+  bsonlog generate-changelog --from before.json --to after.json --out changes.yaml
+${EXIT_CODE_HELP}`)
+    .action((opts: { from: string; to: string; out: string; json?: boolean }) => {
+      const report = diffSnapshots(
+        parseSnapshot(readFileSync(opts.from, "utf8")),
+        parseSnapshot(readFileSync(opts.to, "utf8")),
+      );
+      const yaml = changelogYaml(report);
+      if (yaml === "") {
+        throw new BsonlogError("No representable changes between snapshots", EXIT_VALIDATION);
+      }
+      writeFileSync(opts.out, yaml, "utf8");
+      if (opts.json === true) {
+        process.stdout.write(`${JSON.stringify({ file: opts.out, unsupported: report.unsupported })}\n`);
+      } else {
+        process.stdout.write(`wrote ${opts.out}\n`);
+        for (const item of report.unsupported) {
+          process.stderr.write(`warning: ${item}\n`);
+        }
+      }
+      if (report.unsupported.length > 0) {
+        throw new BsonlogError("Generated changelog omits unsupported objects", EXIT_VALIDATION);
       }
     });
 
   program
     .command("watch")
-    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
-    .requiredOption("--database <name>", "target database")
-    .option("--collection <name>", "watch one collection; default is the database")
-    .option("--pipeline <file>", "JSON file of aggregation stages passed to watch()")
-    .option("--audit", "append events to bsonlogAudit")
-    .option("--drift", "log index, validator, drop, and rename events that are outside BSONLog")
-    .option("--full-document", "store fullDocument on audit events")
-    .option("--from-now", "ignore the saved resume token once")
+    .description("Watch database for changes via change streams (replica set required)")
+    .option("--url <uri>", "MongoDB connection string (default: MONGODB_URL env var)")
+    .requiredOption("--database <name>", "Target database name")
+    .option("--collection <name>", "Watch one collection (default: entire database)")
+    .option("--pipeline <file>", "JSON file of aggregation stages for filtering")
+    .option("--audit", "Append events to bsonlogAudit collection")
+    .option("--drift", "Log schema drift events (index, validator, drop, rename)")
+    .option("--full-document", "Include fullDocument on audit events")
+    .option("--from-now", "Ignore saved resume token and start from current time")
+    .addHelpText("after", `
+Examples:
+  bsonlog watch --database myapp --audit
+  bsonlog watch --database myapp --collection users --drift
+${EXIT_CODE_HELP}`)
     .action(async (opts: {
       url?: string;
       database: string;
@@ -291,7 +641,7 @@ async function main(): Promise<void> {
       fullDocument?: boolean;
       fromNow?: boolean;
     }) => {
-      log("info", "watch resumes from bsonlogStream unless --from-now is set. Dual-write sync is not in this version.");
+      log("info", "watch resumes from bsonlogStream unless --from-now is set");
       await withDatabase(resolveMongoUrl(opts.url), opts.database, async ({ db, server }) => {
         const seen = await runWatch(db, server, {
           database: opts.database,
@@ -307,65 +657,15 @@ async function main(): Promise<void> {
     });
 
   program
-    .command("snapshot")
-    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
-    .requiredOption("--database <name>", "target database")
-    .requiredOption("--out <file>", "snapshot output file")
-    .action(async (opts: { url: string; database: string; out: string }) => {
-      await withDatabase(resolveMongoUrl(opts.url), opts.database, async ({ db }) => {
-        writeFileSync(opts.out, serializeSnapshot(await captureSnapshot(db)), "utf8");
-      });
-      process.stdout.write(`wrote ${opts.out}\n`);
-    });
-
-  program
-    .command("diff")
-    .requiredOption("--from <file>", "snapshot file")
-    .requiredOption("--to <file>", "snapshot file")
-    .option("--json", "print JSON on stdout")
-    .action((opts: { from: string; to: string; json?: boolean }) => {
-      printDiff(diffSnapshots(parseSnapshot(readFileSync(opts.from, "utf8")), parseSnapshot(readFileSync(opts.to, "utf8"))), opts.json === true);
-    });
-
-  program
-    .command("drift")
-    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
-    .requiredOption("--database <name>", "target database")
-    .requiredOption("--snapshot <file>", "snapshot file")
-    .option("--json", "print JSON on stdout")
-    .action(async (opts: { url: string; database: string; snapshot: string; json?: boolean }) => {
-      const target = parseSnapshot(readFileSync(opts.snapshot, "utf8"));
-      await withDatabase(resolveMongoUrl(opts.url), opts.database, async ({ db }) => {
-        printDiff(diffSnapshots(await captureSnapshot(db), target), opts.json === true);
-      });
-    });
-
-  program
-    .command("generate-changelog")
-    .requiredOption("--from <file>", "snapshot file")
-    .requiredOption("--to <file>", "snapshot file")
-    .requiredOption("--out <file>", "changelog output file")
-    .action((opts: { from: string; to: string; out: string }) => {
-      const report = diffSnapshots(parseSnapshot(readFileSync(opts.from, "utf8")), parseSnapshot(readFileSync(opts.to, "utf8")));
-      const yaml = changelogYaml(report);
-      if (yaml === "") {
-        throw new BsonlogError("no representable changes to write", EXIT_VALIDATION);
-      }
-      writeFileSync(opts.out, yaml, "utf8");
-      for (const item of report.unsupported) {
-        process.stderr.write(`${item}\n`);
-      }
-      process.stdout.write(`wrote ${opts.out}\n`);
-      if (report.unsupported.length > 0) {
-        throw new BsonlogError("generated changelog omits unsupported objects", EXIT_VALIDATION);
-      }
-    });
-
-  program
     .command("mcp")
-    .description("Serve BSONLog tools over MCP. Logs stay on stderr.")
-    .option("--http", "serve Streamable HTTP at /mcp on 127.0.0.1")
-    .option("--port <n>", "port for --http")
+    .description("Start MCP (Model Context Protocol) server for AI tool integration")
+    .option("--http", "Serve via HTTP at /mcp on 127.0.0.1")
+    .option("--port <n>", "Port for HTTP server (requires --http)")
+    .addHelpText("after", `
+Examples:
+  bsonlog mcp
+  bsonlog mcp --http --port 8787
+${EXIT_CODE_HELP}`)
     .action(async (opts: { http?: boolean; port?: string }) => {
       if (opts.http !== true) {
         if (opts.port !== undefined) {
@@ -375,21 +675,6 @@ async function main(): Promise<void> {
         return;
       }
       await startMcp({ http: true, port: positiveInt(opts.port, "port") });
-    });
-
-  program
-    .command("tag")
-    .option("--url <uri>", "MongoDB connection string; defaults to MONGODB_URL")
-    .requiredOption("--database <name>", "target database")
-    .requiredOption("--tag <name>", "tag name")
-    .action(async (opts: MaintenanceOpts) => {
-      const tag = await runTag({
-        changelogPath: "",
-        url: resolveMongoUrl(opts.url),
-        database: opts.database,
-        ...(opts.tag !== undefined ? { tag: opts.tag } : {}),
-      });
-      process.stdout.write(`tagged ${tag}\n`);
     });
 
   try {
@@ -412,7 +697,22 @@ async function main(): Promise<void> {
   }
 }
 
-async function printUpdate(opts: UpdateOpts, count: number | undefined): Promise<void> {
+async function printUpdate(
+  opts: {
+    changelog: string;
+    url?: string;
+    database: string;
+    dryRun?: boolean;
+    json?: boolean;
+    parameter?: string[];
+    contexts?: string;
+    labels?: string;
+    allowDestructive?: boolean;
+    naming?: string;
+    policySeverity?: string;
+  },
+  count: number | undefined,
+): Promise<void> {
   const report = await runUpdate({
     changelogPath: opts.changelog,
     url: resolveMongoUrl(opts.url),
@@ -440,7 +740,14 @@ async function printUpdate(opts: UpdateOpts, count: number | undefined): Promise
 }
 
 async function printRollback(
-  opts: MaintenanceOpts,
+  opts: {
+    changelog: string;
+    url?: string;
+    database: string;
+    json?: boolean;
+    parameter?: string[];
+    allowDestructive?: boolean;
+  },
   target: { count?: number; tag?: string },
 ): Promise<void> {
   const results = await runRollback({
@@ -472,6 +779,9 @@ function printDiff(report: ReturnType<typeof diffSnapshots>, json: boolean): voi
   for (const item of report.unsupported) {
     process.stdout.write(`unsupported ${item}\n`);
   }
+  if (report.changes.length === 0 && report.unsupported.length === 0) {
+    process.stdout.write("no drift\n");
+  }
 }
 
 function parameters(pairs: string[] | undefined): Record<string, string> {
@@ -479,11 +789,14 @@ function parameters(pairs: string[] | undefined): Record<string, string> {
   for (const pair of pairs ?? []) {
     const index = pair.indexOf("=");
     if (index <= 0) {
-      throw new BsonlogError(`parameter must be name=value: ${pair}`, EXIT_USAGE);
+      throw new BsonlogError(
+        `Invalid parameter format: "${pair}". Use name=value format.`,
+        EXIT_USAGE,
+      );
     }
     const name = pair.slice(0, index);
     if (Object.prototype.hasOwnProperty.call(values, name)) {
-      throw new BsonlogError(`duplicate parameter ${name}`, EXIT_USAGE);
+      throw new BsonlogError(`Duplicate parameter: "${name}"`, EXIT_USAGE);
     }
     values[name] = pair.slice(index + 1);
   }
@@ -514,12 +827,18 @@ function severityOf(value: string | undefined): { policySeverity?: "warn" | "fai
   if (value === "warn") {
     return { policySeverity: "warn" };
   }
-  throw new BsonlogError("policy severity must be warn or fail", EXIT_USAGE);
+  throw new BsonlogError(
+    `Invalid policy severity: "${value}". Use "warn" or "fail".`,
+    EXIT_USAGE,
+  );
 }
 
 function positiveInt(value: string | undefined, label: string): number {
   if (value === undefined || !/^[1-9][0-9]*$/.test(value)) {
-    throw new BsonlogError(`${label} must be a positive integer`, EXIT_USAGE);
+    throw new BsonlogError(
+      `Invalid ${label}: "${value ?? ""}". Must be a positive integer.`,
+      EXIT_USAGE,
+    );
   }
   return Number(value);
 }
