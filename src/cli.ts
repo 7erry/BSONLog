@@ -417,7 +417,9 @@ This command introspects existing collections and generates a changelog that can
 recreate them. It captures:
   - Collection creation
   - Indexes (preserving key order for compound indexes)
-  - Validators/JSON schemas (or infers schema from sampled documents)
+  - Existing validators/JSON schemas
+  - With --schema-out, inferred JSON schemas from sampled documents for
+    collections that have no validator (written to the schema file only)
 ${EXIT_CODE_HELP}`)
     .action(async (opts: {
       url?: string;
@@ -681,6 +683,18 @@ ${EXIT_CODE_HELP}`)
     await program.parseAsync(process.argv);
   } catch (error) {
     if (error instanceof CommanderError) {
+      if (error.code === "commander.helpDisplayed" || error.code === "commander.version") {
+        process.exit(0);
+      }
+      if (error.code === "commander.help") {
+        // "help" shows help on stdout and exits 0. No command given shows help
+        // on stderr and exits as a usage error.
+        if (error.exitCode === 0) {
+          process.exit(0);
+        }
+        process.stderr.write(program.helpInformation());
+        process.exit(EXIT_USAGE);
+      }
       const message = redactText(error.message);
       if (message.length > 0) {
         process.stderr.write(`${message}\n`);

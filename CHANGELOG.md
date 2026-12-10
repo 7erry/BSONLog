@@ -7,7 +7,7 @@
 - `history` command to list applied changesets from the ledger
 - `generate` command to create changelogs from existing database collections
   - Introspects indexes (preserving key order), validators, and collection options
-  - Infers JSON schema from sampled documents when no validator exists (`--sample` flag)
+  - Infers JSON schema from sampled documents when no validator exists (`--sample` flag) and writes it to the `--schema-out` file
   - Supports `--collection <name>` for one collection or `--all` for entire database
   - Writes both changelog and optional schema output file
 - `--json` output flag on all commands for machine-readable output
@@ -23,5 +23,9 @@
 - All commands now fully non-interactive (no prompts)
 
 ### Fixed
+
+- `generate` no longer wraps an existing `$jsonSchema` validator in a second `$jsonSchema`, which made the generated changelog fail on apply with `Unknown $jsonSchema keyword: $jsonSchema`
+- `generate` no longer turns an inferred schema into a strict `collectionValidator` for collections that had no validator
+- `--help` and `--version` no longer print `(outputHelp)` or a duplicate version line to stderr
 
 - Snapshots now preserve the actual index key order from MongoDB instead of sorting alphabetically. This ensures `{userId:1, createdAt:-1}` and `{createdAt:-1, userId:1}` are correctly recognized as different indexes.

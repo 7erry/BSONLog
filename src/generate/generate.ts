@@ -271,12 +271,14 @@ function generateChangelog(schemas: readonly GeneratedSchema[]): string {
     changes.push({ createCollection: { collectionName: schema.collection } });
     rollback.push({ dropCollection: { collectionName: schema.collection } });
 
-    const validator = schema.validator ?? schema.inferredSchema;
+    // Only an existing validator is reproduced. An inferred schema is written to
+    // --schema-out only, so the changelog recreates the collection as it exists.
+    const validator = schema.validator;
     if (validator !== null) {
       changes.push({
         collectionValidator: {
           collectionName: schema.collection,
-          validator: { $jsonSchema: validator },
+          validator: validatorDocument(validator),
           validationLevel: "strict",
           validationAction: "error",
         },
@@ -314,6 +316,18 @@ function generateChangelog(schemas: readonly GeneratedSchema[]): string {
   }
 
   return stringify({ databaseChangeLog: entries });
+}
+
+const VALIDATOR_OPERATORS = new Set(["$jsonSchema", "$expr", "$and", "$or", "$nor"]);
+
+// MongoDB stores a validator as a full validator document (e.g. { $jsonSchema: {...} }).
+// Wrap only a bare JSON schema.
+function validatorDocument(validator: JsonObject): JsonObject {
+  const keys = Object.keys(validator);
+  if (keys.some((key) => VALIDATOR_OPERATORS.has(key))) {
+    return validator;
+  }
+  return { $jsonSchema: validator };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

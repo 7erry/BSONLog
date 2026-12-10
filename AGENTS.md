@@ -70,7 +70,7 @@ bsonlog mark-ran --changelog changelog.yaml --database myapp --json
 
 # 4. Verify no drift
 bsonlog update --changelog changelog.yaml --database myapp --dry-run --json
-# Should show: {"results":[],"checks":[]}
+# Shows each changeset as skipped: {"results":[{"id":"generated-001-users","outcome":"skipped"}],"checks":[]}
 ```
 
 ## Workflow: Applying Migrations in CI

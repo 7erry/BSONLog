@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -366,6 +366,55 @@ test("generate creates changelog from existing collection", { skip: reachable ? 
     assert.equal(validateParsed.valid, true);
   } finally {
     await client.db(database).dropDatabase();
+    await client.close();
+  }
+});
+
+test("generate keeps an existing validator intact and does not add inferred validators", { skip: reachable ? false : skipReason }, async () => {
+  const database = dbName();
+  const target = `${database}_target`;
+  const client = await connectMongo(url);
+  const cli = join(dirname(fileURLToPath(import.meta.url)), "../src/cli.js");
+  const dir = mkdtempSync(join(tmpdir(), "bsonlog-gen-validator-"));
+  const outFile = join(dir, "generated.yaml");
+  const schemaFile = join(dir, "schemas.json");
+  try {
+    const db = client.db(database);
+    const validator = {
+      $jsonSchema: { bsonType: "object", required: ["sku"], properties: { sku: { bsonType: "string" } } },
+    };
+    await db.createCollection("products", { validator, validationLevel: "strict" });
+    await db.collection("products").createIndex({ category: 1, price: -1 });
+    await db.createCollection("events");
+    await db.collection("events").insertOne({ type: "view" });
+
+    const result = spawnSync(
+      process.execPath,
+      [cli, "generate", "--url", url, "--database", database, "--all", "--out", outFile, "--schema-out", schemaFile],
+      { encoding: "utf8" },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const changelog = readFileSync(outFile, "utf8");
+    assert.doesNotMatch(changelog, /\$jsonSchema:\s*\n\s*\$jsonSchema:/);
+    assert.equal(changelog.match(/collectionValidator:/g)?.length, 1);
+
+    const apply = spawnSync(
+      process.execPath,
+      [cli, "update", "--url", url, "--changelog", outFile, "--database", target, "--allow-destructive"],
+      { encoding: "utf8" },
+    );
+    assert.equal(apply.status, 0, apply.stderr);
+    const products = (await client.db(target).listCollections({ name: "products" }).toArray())[0] as
+      | { options?: { validator?: unknown } }
+      | undefined;
+    assert.deepEqual(products?.options?.validator, validator);
+    const events = (await client.db(target).listCollections({ name: "events" }).toArray())[0] as
+      | { options?: { validator?: unknown } }
+      | undefined;
+    assert.equal(events?.options?.validator, undefined);
+  } finally {
+    await client.db(database).dropDatabase();
+    await client.db(target).dropDatabase();
     await client.close();
   }
 });

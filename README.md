@@ -252,7 +252,7 @@ The `generate` command introspects:
 - Collection creation
 - Indexes (preserving compound key order)
 - Validators/JSON schemas
-- If no validator exists, infers a schema from sampled documents
+- If no validator exists, infers a schema from sampled documents and writes it to the `--schema-out` file only (it is not added to the changelog, so the changelog recreates each collection as it exists)
 
 After generating, mark the existing state as applied:
 
