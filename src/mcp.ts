@@ -53,7 +53,7 @@ export async function startMcp(options: { readonly http: boolean; readonly port?
 }
 
 function createBsonlogServer(): McpServer {
-  const server = new McpServer({ name: "bsonlog", version: "1.1.1" });
+  const server = new McpServer({ name: "bsonlog", version: "1.2.0" });
 
   server.registerTool(
     "bsonlog_validate",

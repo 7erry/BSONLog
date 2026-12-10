@@ -29,23 +29,54 @@ export interface DiffReport {
   readonly unsupported: readonly string[];
 }
 
-const CONTROL = new Set(["bsonlogChangeLog", "bsonlogLock"]);
+const CONTROL = new Set(["bsonlogChangeLog", "bsonlogLock", "bsonlogStream", "bsonlogAudit"]);
+
+function isSystemCollection(name: string): boolean {
+  return name.startsWith("system.");
+}
+
+function isTimeSeriesBuckets(name: string): boolean {
+  return name.startsWith("system.buckets.");
+}
 
 export async function captureSnapshot(db: Db): Promise<DatabaseSnapshot> {
   const listed = await db.listCollections({}, { nameOnly: false }).toArray();
   const unsupported: string[] = [];
   const collections: CollectionSnapshot[] = [];
+  const seenTimeSeries = new Set<string>();
+
   for (const entry of listed) {
     const name = typeof entry["name"] === "string" ? entry["name"] : "";
     if (name === "" || CONTROL.has(name)) {
       continue;
     }
+    if (isSystemCollection(name)) {
+      continue;
+    }
     const type = typeof entry["type"] === "string" ? entry["type"] : "collection";
+    if (type === "view") {
+      unsupported.push(`view ${name} is not representable`);
+      continue;
+    }
+    if (type === "timeseries") {
+      if (!seenTimeSeries.has(name)) {
+        seenTimeSeries.add(name);
+        unsupported.push(`time-series collection ${name} is not representable`);
+      }
+      continue;
+    }
     if (type !== "collection") {
       unsupported.push(`${type} ${name} is not representable`);
       continue;
     }
     const options = isRecord(entry["options"]) ? entry["options"] : {};
+    if (options["timeseries"] !== undefined) {
+      if (!seenTimeSeries.has(name)) {
+        seenTimeSeries.add(name);
+        unsupported.push(`time-series collection ${name} is not representable`);
+      }
+      continue;
+    }
     if (options["capped"] === true) {
       unsupported.push(`capped collection ${name} is not representable`);
       continue;
@@ -71,7 +102,6 @@ export function normalizeSnapshot(snapshot: DatabaseSnapshot): DatabaseSnapshot 
       ...collection,
       validator: collection.validator === null ? null : asObject(canonicalJson(collection.validator)),
       indexes: [...collection.indexes]
-        .map((index) => ({ ...index, keys: sortNumbers(index.keys) }))
         .sort((left, right) => left.name.localeCompare(right.name)),
     }))
     .sort((left, right) => left.name.localeCompare(right.name));
@@ -122,7 +152,19 @@ export function parseSnapshot(text: string): DatabaseSnapshot {
 }
 
 export function diffSnapshots(from: DatabaseSnapshot, to: DatabaseSnapshot): DiffReport {
-  const unsupported = [...from.unsupported, ...to.unsupported];
+  const fromUnsupportedSet = new Set(from.unsupported);
+  const toUnsupportedSet = new Set(to.unsupported);
+  const unsupported: string[] = [];
+  for (const item of to.unsupported) {
+    if (!fromUnsupportedSet.has(item)) {
+      unsupported.push(`added: ${item}`);
+    }
+  }
+  for (const item of from.unsupported) {
+    if (!toUnsupportedSet.has(item)) {
+      unsupported.push(`removed: ${item}`);
+    }
+  }
   const fromMap = new Map(from.collections.map((collection) => [collection.name, collection]));
   const toMap = new Map(to.collections.map((collection) => [collection.name, collection]));
   const removed = [...fromMap.keys()].filter((name) => !toMap.has(name)).sort();
@@ -375,18 +417,7 @@ function indexKeys(doc: Document): Record<string, number> {
       keys[field] = direction;
     }
   }
-  return sortNumbers(keys);
-}
-
-function sortNumbers(keys: Readonly<Record<string, number>>): Record<string, number> {
-  const sorted: Record<string, number> = {};
-  for (const field of Object.keys(keys).sort()) {
-    const direction = keys[field];
-    if (direction !== undefined) {
-      sorted[field] = direction;
-    }
-  }
-  return sorted;
+  return keys;
 }
 
 function jsonObjectOrNull(value: unknown): JsonObject | null {

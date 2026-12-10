@@ -233,6 +233,36 @@ A `native` change runs a `mongosh` script. Set `executor` to `mongosh`, set `tim
 
 You need `mongosh` on `PATH`. A missing binary, a script error, bad credentials, or a timeout fails the command.
 
+## Generate from existing database
+
+Adopt BSONLog on an existing database in one step:
+
+```bash
+# Generate changelog from all collections
+bsonlog generate --database myapp --all --out changelog.yaml
+
+# Or from a single collection
+bsonlog generate --database myapp --collection users --out changelog.yaml
+
+# With schema inference from document samples
+bsonlog generate --database myapp --all --sample 500 --out changelog.yaml --schema-out schemas.json
+```
+
+The `generate` command introspects:
+- Collection creation
+- Indexes (preserving compound key order)
+- Validators/JSON schemas
+- If no validator exists, infers a schema from sampled documents and writes it to the `--schema-out` file only (it is not added to the changelog, so the changelog recreates each collection as it exists)
+
+After generating, mark the existing state as applied:
+
+```bash
+bsonlog validate --changelog changelog.yaml
+bsonlog mark-ran --changelog changelog.yaml --database myapp
+bsonlog update --changelog changelog.yaml --database myapp --dry-run
+# Should show no pending changes
+```
+
 ## Snapshot and drift
 
 `snapshot` writes a normalized JSON snapshot of collections, validators, and indexes. Control collections `bsonlogChangeLog` and `bsonlogLock` are omitted. Documents are not included.
@@ -291,6 +321,33 @@ claude mcp add bsonlog -e MONGODB_URL="mongodb://localhost:27017" -- npx bsonlog
 `npx bsonlog mcp --http --port 8787` listens on `127.0.0.1` at `/mcp`. If `BSONLOG_MCP_TOKEN` is set, requests need `Authorization: Bearer <token>`. BSONLog does not host a public URL. Point Grok `server_url` at an HTTPS endpoint you run, for example `https://<host>/mcp`, and send that bearer token.
 
 MCP tools: `bsonlog_validate`, `bsonlog_status`, `bsonlog_drift` (snapshot diff), `bsonlog_plan` (dry-run), `bsonlog_apply`, and `bsonlog_rollback`. `validate` does not need MongoDB. The others use `MONGODB_URL` or a `url` argument.
+
+## JSON Output
+
+All commands support `--json` for machine-readable output:
+
+```bash
+bsonlog validate --changelog changelog.yaml --json
+# {"valid":true,"changesets":3}
+
+bsonlog status --changelog changelog.yaml --database myapp --json
+# {"server":{"version":"7.0.0","topology":"replicaset"},"changeSets":[...]}
+
+bsonlog update --changelog changelog.yaml --database myapp --json
+# {"results":[{"id":"001","outcome":"applied"}],"checks":[]}
+
+bsonlog history --database myapp --json
+# {"entries":[{"changeSetId":"001","author":"platform","outcome":"executed",...}]}
+```
+
+## For AI Agents and CI
+
+See [AGENTS.md](AGENTS.md) for detailed guidance on:
+- Exit code handling
+- JSON output parsing
+- Non-interactive operation
+- Workflow examples for CI pipelines
+- MCP integration
 
 ## Baseline
 
