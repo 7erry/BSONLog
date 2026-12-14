@@ -1,0 +1,33 @@
+databaseChangeLog:
+  - changeSet:
+      id: "001-suppliers-contacts"
+      author: "bsonlog"
+      comment: "Move contactEmail to contacts.email and add contacts.phone. Safe to run again."
+      changes:
+        - updatePipeline:
+            collectionName: suppliers
+            filter: {}
+            many: true
+            pipeline:
+              - $set:
+                  contacts.email:
+                    $ifNull:
+                      - "$contacts.email"
+                      - "$contactEmail"
+                  contacts.phone:
+                    $ifNull:
+                      - "$contacts.phone"
+                      - ""
+              - $unset: ["contactEmail"]
+      rollback:
+        - updatePipeline:
+            collectionName: suppliers
+            filter: {}
+            many: true
+            pipeline:
+              - $set:
+                  contactEmail:
+                    $ifNull:
+                      - "$contactEmail"
+                      - "$contacts.email"
+              - $unset: ["contacts"]

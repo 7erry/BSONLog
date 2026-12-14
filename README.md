@@ -103,6 +103,8 @@ bsonlog status --changelog changelog.yaml --database app
 
 Next week you append `004-users-name-index` to the same file. A second `update` skips `001` through `003` and applies only `004`. If someone edits `001-users` after it was applied, `status` and `update` fail with a checksum mismatch for that id.
 
+A worked data change is in [docs/example/suppliers-contacts.md](docs/example/suppliers-contacts.md): it moves `suppliers.contactEmail` into `contacts.email`, sets `contacts.phone` to an empty string when the source has no phone, and a second `update` skips that changeset. The docs index is [docs/README.md](docs/README.md).
+
 ## Why a changelog, not an ad-hoc script
 
 | | Ad-hoc script | BSONLog |
