@@ -39,6 +39,8 @@
   "files": [
     "dist/src",
     "docs",
+    "skills",
+    "AGENTS.md",
     "README.md",
     "LICENSE"
   ],

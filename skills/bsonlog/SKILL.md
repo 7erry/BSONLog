@@ -52,3 +52,5 @@ bsonlog update --changelog changelog.yaml --database app
 ```
 
 Add `--allow-destructive` when the pending changes include a destructive change. The CLI command is `update`. There is no `bsonlog apply` command.
+
+When an MCP client is already connected, the same steps map to `bsonlog_status`, `bsonlog_drift`, `bsonlog_validate`, `bsonlog_plan`, and `bsonlog_apply` (after confirmation). Tool setup is in the README.

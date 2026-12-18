@@ -106,6 +106,8 @@ bsonlog history  --url <uri> --database <name> [--json]
 
 `validate` reads the file only. URL and database are accepted so the command shape can grow, and they are unused.
 
+`bsonlog mcp` starts a Model Context Protocol server. Stdio is the default. `--http --port` listens on `127.0.0.1` at `/mcp`. Tools: `bsonlog_validate`, `bsonlog_status`, `bsonlog_drift`, `bsonlog_plan`, `bsonlog_apply`, and `bsonlog_rollback`. `bsonlog_plan` is dry-run `update`. `bsonlog_apply` is `update`. Agent workflow lives in [skills/bsonlog](../skills/bsonlog/SKILL.md) and [AGENTS.md](../AGENTS.md).
+
 Exit codes: `0` success, `1` validation or schema-changelog error, `2` lock not acquired, `3` usage error.
 
 ## Baseline commands
@@ -129,7 +131,7 @@ Supported in this version:
 - Preconditions with `HALT`, `WARN`, `MARK_RAN`, and `CONTINUE`
 - `native` mongosh changesets with an explicit executor, timeout, and rollback script
 - `snapshot`, `diff`, `drift`, and `generate-changelog` for collections, validators, and indexes
-- `validate`, `status`, `update`, `update-count`, `history`, `rollback`, `rollback-count`, `rollback-one`, `mark-ran`, `clear-checksums`, `tag`, `watch`, `--dry-run`, and `--json` on update and rollback
+- `validate`, `status`, `update`, `update-count`, `history`, `rollback`, `rollback-count`, `rollback-one`, `mark-ran`, `clear-checksums`, `tag`, `watch`, `mcp`, `--dry-run`, and `--json` on update and rollback
 - Ledger, tags, lease lock, JSON logs on stderr, and secret redaction
 
 `runCommand` accepts only `ping`, `buildInfo`, `collStats`, `dbStats`, `listCollections`, `listIndexes`, `hello`, and `connectionStatus`.
@@ -226,5 +228,6 @@ A `dbms` value other than `mongodb` (case-insensitive) skips the changeset. BSON
 | `src/mongo/ledger.ts` | Read history, insert outcome |
 | `src/execute/update.ts` | Idempotent create collection and index, and the update flow |
 | `src/cli.ts` | CLI |
+| `src/mcp.ts` | MCP server: validate, status, drift, plan, apply, rollback |
 | `src/log.ts` | JSON logs |
 | `src/redact.ts` | URL and secret redaction |

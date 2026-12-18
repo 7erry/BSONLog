@@ -32,3 +32,10 @@
 - `--help` and `--version` no longer print `(outputHelp)` or a duplicate version line to stderr
 
 - Snapshots now preserve the actual index key order from MongoDB instead of sorting alphabetically. This ensures `{userId:1, createdAt:-1}` and `{createdAt:-1, userId:1}` are correctly recognized as different indexes.
+
+## [1.1.0] - 2026-12-08
+
+### Added
+
+- Agent skill at `skills/bsonlog` for CLI-driven changelog work
+- MCP server (`bsonlog mcp`) with tools `bsonlog_validate`, `bsonlog_status`, `bsonlog_drift`, `bsonlog_plan`, `bsonlog_apply`, and `bsonlog_rollback`

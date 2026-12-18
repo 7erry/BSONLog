@@ -117,7 +117,7 @@ A worked data change is in [docs/example/suppliers-contacts.md](docs/example/sup
 
 This table is the workflow difference. BSONLog does not publish file-size or write-throughput numbers, and it does not make MongoDB inserts smaller than JSON.
 
-You can also run a server-side `updatePipeline`, record change-stream events with `watch` on a replica set, and call the same actions from `bsonlog mcp`. Rules for checksums, locks, and failures are in [docs/architecture.md](docs/architecture.md).
+You can also run a server-side `updatePipeline`, record change-stream events with `watch` on a replica set, and call `bsonlog mcp` for validate, status, drift, plan, apply, and rollback. Rules for checksums, locks, and failures are in [docs/architecture.md](docs/architecture.md).
 
 ## Prerequisites
 

@@ -2,6 +2,10 @@
 
 This document explains how AI agents (Claude, GPT, Cursor, etc.) and CI pipelines should interact with the BSONLog CLI.
 
+## Agent skill
+
+Load `skills/bsonlog` (copy it to `.claude/skills/bsonlog` or `~/.claude/skills/bsonlog`, or install with `npx skills add 7erry/BSONLog`). Follow that skill's CLI workflow: `status`, `drift` when a snapshot exists, `validate`, `update --dry-run`, then `update` only after the user confirms. The CLI command that writes is `update`. `bsonlog_apply` is the MCP tool name, not a CLI command.
+
 ## Quick Reference
 
 | Task | Command |
@@ -164,8 +168,10 @@ For Claude/Cursor integration via Model Context Protocol:
 # Start MCP server (stdio mode for Claude Desktop)
 bsonlog mcp
 
-# Or HTTP mode for remote access
+# HTTP mode listens on 127.0.0.1 at /mcp
 bsonlog mcp --http --port 8787
 ```
 
-MCP tools mirror CLI commands: `bsonlog_validate`, `bsonlog_status`, `bsonlog_update`, etc.
+If `BSONLOG_MCP_TOKEN` is set, HTTP requests need `Authorization: Bearer <token>`. BSONLog does not host a public URL.
+
+MCP tools: `bsonlog_validate`, `bsonlog_status`, `bsonlog_drift`, `bsonlog_plan`, `bsonlog_apply`, and `bsonlog_rollback`. These six tools are not a 1:1 map of every CLI command. `bsonlog_plan` is CLI `update --dry-run`. `bsonlog_apply` is CLI `update`. `validate` does not need MongoDB. The others use `MONGODB_URL` or a `url` argument.

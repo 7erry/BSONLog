@@ -24,8 +24,12 @@ A lost response or a ledger write failure exits non-zero. The message tells you 
 
 Drops, renames, validator changes, updates, and deletes are refused unless you pass `--allow-destructive`. Data changes and native scripts still need an explicit rollback block. `policy` prints the violations. `--json` prints `{ "violations": [...] }`. `--policy-severity warn` logs the violations and continues. `fail` stops before execution.
 
+## MCP
+
+`bsonlog mcp` speaks MCP on stdio. `bsonlog mcp --http --port 8787` listens on `127.0.0.1` at `/mcp`. If `BSONLOG_MCP_TOKEN` is set, HTTP requests need `Authorization: Bearer <token>`. BSONLog does not host a public URL. `bsonlog_apply` and `bsonlog_rollback` take the same lock and `--allow-destructive` rules as the CLI write commands. Tool names and client setup are in the [README](../README.md#use-with-agents).
+
 ## Packaging
 
-`npm test` is the check in `.github/workflows/ci.yml`. `npm pack --dry-run` builds the package. Shell completion is not included.
+`npm test` is the check in `.github/workflows/ci.yml`. `npm pack --dry-run` builds the package. The published files include `dist/src`, `docs`, `skills`, `AGENTS.md`, `README.md`, and `LICENSE`. Shell completion is not included.
 
 A changelog with hundreds of changesets is parsed in one process. BSONLog does not promise zero downtime. A changeset is not one transaction.
